@@ -2,6 +2,8 @@
 
 选人时用手机看一眼：对面上单是谁 → 你拿谁。起因是查 OP.GG 太慢，经常来不及选人。
 
+网址：https://ttangtl.github.io/top-pick/ （仓库 github.com/ttangtl/top-pick，2026-11-26 发布）。手机浏览器打开后「添加到主屏幕」，第一次下载约 2.7MB，之后断网也能开。
+
 - 主界面是对面最常见的 40 个上单的头像网格，每个头像下面写着你该拿的英雄，不用输入，2 秒内看完。
 - 点头像看详情：过了你档位门槛的英雄按对位胜率排，以及数据上也克它但档位不够的。
 - 先选（对面上单还没出）：奥恩 → 厄加特 → 其余 4、5 档按对常见上单的平均胜率排。
@@ -34,6 +36,14 @@ node tools/build.mjs        # 生成 web/ 下的数据、头像和离线缓存�
 ```
 
 改了英雄池（data/英雄池.json）、标签、笔记或网页代码后，也要跑一次 `node tools/build.mjs`：离线缓存靠它生成的版本号更新，不跑的话手机上会一直是旧的。
+
+发布：build 完提交并推到 main，GitHub Actions 一两分钟内发布。手机联网打开一次会在后台下载新版本，再打开就是新的。
+
+```
+git add -A
+git commit -m "16.24 数据"
+git push
+```
 
 头像：原图（Data Dragon 128×128 PNG）存在 data/raw/icons/，缺的才下载；网页用的是压过的 JPEG（质量 85，173 个共约 950KB，原来 PNG 4.9MB）。压缩用 Windows 自带的编码器，所以 build 要在 Windows 上跑。想换压缩质量：改 tools/build.mjs 里的 `ICON_QUALITY`，删掉 web/icons/ 再 build。
 

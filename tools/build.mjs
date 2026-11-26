@@ -207,7 +207,7 @@ foreach ($id in $env:ICON_IDS.Split(',')) {
 }
 
 // 离线缓存：把所有文件列进 sw.js，内容一变缓存名就变
-const files = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon.svg',
+const files = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   'data/champions.json', 'data/pool.json', 'data/na.json', 'data/cn.json', 'data/notes.json',
   ...(await readdir(join(WEB, 'icons'))).map((f) => `icons/${f}`)];
 const hash = createHash('sha1');
