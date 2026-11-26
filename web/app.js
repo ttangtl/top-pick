@@ -1,0 +1,494 @@
+// 上单速查：对面上单 → 你拿谁。所有计算都在本地，不联网查。
+// 规则（和 docs/英雄池访谈记录.md 一致）：
+//   档位门槛：5 什么都敢拿 / 4 只躲被硬克 / 3 平及以上 / 2 优势才拿
+//   过了门槛的英雄按对位胜率排；阵容开关打开时，合阵容的英雄排序时加分（不改门槛）
+//   先选：奥恩 → 厄加特 → 4、5 档里按「对常见上单的平均胜率」排（版本强度和被克风险都在里面）
+
+// 胜率收缩：按 500 局的权重往 50% 拉。场次少的对位、冷门英雄的专精玩家（彗、龙王上单这种整体胜率虚高的）
+// 都不会被偶然结果顶到最前面；几千局的真实克制基本不受影响。2026-11-26 对照几组已知克制关系定的。
+const K = 500;
+const PRIOR = 0.5;
+const MIN_GAMES = 100;  // 少于这个场次的对位当没有数据
+const BANDS = [         // 收缩后的胜率 → 对位档
+  { min: 54, key: 'hard', label: '硬克' },
+  { min: 51.5, key: 'good', label: '优势' },
+  { min: 48.5, key: 'even', label: '平' },
+  { min: 46, key: 'bad', label: '劣势' },
+  { min: -Infinity, key: 'worse', label: '被克' },
+];
+const GATE = { 5: -Infinity, 4: 46, 3: 48.5, 2: 51.5 };
+const GRID_SIZE = 40;   // 网格里放出场最多的 40 个上单
+const BLIND_POOL = 30;  // 先选备选：按出场最多的 30 个上单加权算平均胜率
+
+// 阵容开关。合一个开关加 3 个点（Terry 选的「大」），最多加 6 个点；只影响排序，不放宽档位门槛。
+// fit 返回 0～1：半前排（front = 0.5）补前排只加一半。
+const BONUS = 3;
+const BONUS_CAP = 6;
+// 硬前排的伤害占比小，不靠它补伤害类型（Terry 11-26 定）
+const isAP = (c) => (c.front !== 1 && (c.dmgTop === 'AP' || c.dmgTop === 'BOTH') ? 1 : 0);
+const isAD = (c) => (c.front !== 1 && (c.dmgTop === 'AD' || c.dmgTop === 'BOTH') ? 1 : 0);
+const has = (k) => (c) => c[k] || 0; // 标签值是 1 或 0.5（「半」）
+const TOGGLES = [
+  { key: 'noFront', side: 'ally', label: '缺前排', reason: '补前排', fit: (c) => c.front || 0 },
+  { key: 'noEngage', side: 'ally', label: '缺开团', reason: '补开团', fit: (c) => c.engage || 0 },
+  { key: 'noAP', side: 'ally', label: '缺魔法', reason: '补魔法', fit: isAP },
+  { key: 'noAD', side: 'ally', label: '缺物理', reason: '补物理', fit: isAD },
+  { key: 'enemyAD', side: 'enemy', label: '物理多', reason: '扛物理', fit: has('antiAD') },
+  { key: 'enemyAP', side: 'enemy', label: '魔法多', reason: '扛魔法', fit: has('antiAP') },
+  { key: 'enemyTank', side: 'enemy', label: '很肉', reason: '克坦克', fit: has('antiTank') },
+  { key: 'enemyDive', side: 'enemy', label: '突进多', reason: '抗突进', fit: has('antiDive') },
+  { key: 'enemyAuto', side: 'enemy', label: '普攻多', reason: '克普攻', fit: has('antiAuto') },
+];
+
+const $ = (s) => document.querySelector(s);
+const state = {
+  server: null, champs: {}, list: [], pool: null, data: {}, base: {},
+  comp: { ally: [null, null, null, null], enemy: [null, null, null, null, null] },
+  override: {},                 // 手动点过的开关：key → true/false
+  auto: { on: new Set(), notes: {} },
+  slot: { side: 'ally', i: 0 }, // 阵容面板里正在填的格子
+  notes: null,                  // 对位笔记，页面画好后再加载（约 1MB）
+  openEnemy: null,              // 详情里正在看的对面英雄
+};
+
+const icon = (id) => `icons/${id}.jpg`;
+const nameOf = (id) => state.champs[id]?.name || id;
+const band = (wr) => BANDS.find((b) => wr >= b.min);
+const fmt = (wr) => `${wr.toFixed(1)}%`;
+const tierOf = (id) => state.pool.tiers[id];
+const tierTag = (t) => (t ? `<span class="tier t${t}">${t}档</span>` : '');
+
+async function getJson(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${r.status} ${path}`);
+  return r.json();
+}
+
+// ---------- 对位计算 ----------
+const shrink = (w, g) => ((w + K * PRIOR) / (g + K)) * 100;
+
+// 每个英雄上单的整体胜率（同样收缩），先选时碰到没数据的对位用它代替
+function computeBase(d) {
+  const base = {};
+  for (const [a, opps] of Object.entries(d.m)) {
+    let w = 0, g = 0;
+    for (const [ww, gg] of Object.values(opps)) { w += ww; g += gg; }
+    base[a] = shrink(w, g);
+  }
+  return base;
+}
+
+function wrOf(a, b) {
+  const e = state.data[state.server].m[a]?.[b];
+  if (!e || e[1] < MIN_GAMES) return null;
+  return { wr: shrink(e[0], e[1]), games: e[1] };
+}
+
+// ---------- 阵容 ----------
+const isOn = (key) => (key in state.override ? state.override[key] : state.auto.on.has(key));
+const anyOn = () => TOGGLES.some((t) => isOn(t.key));
+
+function bonusOf(id) {
+  const c = state.champs[id];
+  let total = 0; const reasons = [];
+  for (const t of TOGGLES) {
+    if (!isOn(t.key)) continue;
+    const w = t.fit(c);
+    if (w > 0) { total += w * BONUS; reasons.push(w < 1 ? `${t.reason}（半）` : t.reason); }
+  }
+  return { bonus: Math.min(total, BONUS_CAP), reasons };
+}
+
+// 按填进来的阵容自动判断开关。我方至少填 2 个、对面至少填 3 个才判断，免得填了一个就下结论。
+function analyze() {
+  const on = new Set(); const notes = {};
+  const count = (list, f) => list.reduce((s, id) => s + f(state.champs[id]), 0);
+  // 统计伤害比例：混合伤害各算半个；硬前排伤害占比小，再打对折
+  const tankW = (c) => (c.front === 1 ? 0.5 : 1);
+  const ad = (c) => tankW(c) * (c.dmg === 'AD' ? 1 : c.dmg === 'BOTH' ? 0.5 : 0);
+  const ap = (c) => tankW(c) * (c.dmg === 'AP' ? 1 : c.dmg === 'BOTH' ? 0.5 : 0);
+
+  const allies = state.comp.ally.filter(Boolean);
+  if (allies.length >= 2) {
+    const n = allies.length, front = count(allies, (c) => c.front || 0), engage = count(allies, (c) => c.engage || 0);
+    const a = count(allies, ad), p = count(allies, ap), dmg = a + p;
+    notes.ally = `我方 ${n} 人：前排 ${front}（半前排算 0.5），开团 ${engage}，伤害里物理占 ${dmg ? Math.round((100 * a) / dmg) : 0}%`;
+    if (front < 1) on.add('noFront');
+    if (engage < 1) on.add('noEngage');
+    if (dmg > 0 && p / dmg <= 0.2) on.add('noAP');
+    if (dmg > 0 && a / dmg <= 0.2) on.add('noAD');
+  }
+  const enemies = state.comp.enemy.filter(Boolean);
+  if (enemies.length >= 3) {
+    const n = enemies.length, a = count(enemies, ad), p = count(enemies, ap), dmg = a + p;
+    const front = count(enemies, (c) => c.front || 0), dive = count(enemies, (c) => c.dive || 0);
+    const autos = count(enemies, (c) => c.auto || 0);
+    notes.enemy = `对面 ${n} 人：伤害里物理占 ${dmg ? Math.round((100 * a) / dmg) : 0}%，前排 ${front}，突进 ${dive}，靠普攻 ${autos}`;
+    if (autos >= 3) on.add('enemyAuto');
+    if (dmg > 0 && a / dmg >= 0.75) on.add('enemyAD');
+    if (dmg > 0 && p / dmg >= 0.6) on.add('enemyAP');
+    if (front >= 2) on.add('enemyTank');
+    if (dive >= 2) on.add('enemyDive');
+  }
+  state.auto = { on, notes };
+}
+
+function saveComp() {
+  try { sessionStorage.setItem('comp', JSON.stringify({ comp: state.comp, override: state.override })); } catch {}
+}
+function loadComp() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem('comp') || 'null');
+    if (s?.comp?.ally?.length === 4 && s.comp.enemy?.length === 5) { state.comp = s.comp; state.override = s.override || {}; }
+  } catch {}
+}
+
+function compChanged() {
+  analyze();
+  saveComp();
+  renderComp();
+  renderBlind();
+  renderGrid();
+}
+
+// ---------- 推荐 ----------
+function myPicks(enemy, useComp = true) {
+  const out = [];
+  for (const [id, tier] of Object.entries(state.pool.tiers)) {
+    if (id === enemy || !(tier in GATE)) continue;
+    const r = wrOf(id, enemy);
+    if (!r || r.wr < GATE[tier]) continue;
+    const b = useComp ? bonusOf(id) : { bonus: 0, reasons: [] };
+    out.push({ id, tier, ...r, ...b, score: r.wr + b.bonus });
+  }
+  return out.sort((x, y) => y.score - x.score || y.tier - x.tier);
+}
+
+function allCounters(enemy) {
+  const out = [];
+  for (const id of state.list) {
+    if (id === enemy) continue;
+    const r = wrOf(id, enemy);
+    if (r) out.push({ id, tier: tierOf(id), ...r });
+  }
+  return out.sort((x, y) => y.wr - x.wr);
+}
+
+function blindList() {
+  const d = state.data[state.server];
+  const enemies = d.order.slice(0, BLIND_POOL);
+  const weight = Object.fromEntries(enemies.map((e) => [e, d.games[e] || 1]));
+  const total = enemies.reduce((s, e) => s + weight[e], 0);
+  const rows = [];
+  for (const [id, tier] of Object.entries(state.pool.tiers)) {
+    if (tier < 4) continue;
+    let sum = 0, known = 0;
+    for (const e of enemies) {
+      if (e === id) continue;
+      const r = wrOf(id, e);
+      sum += weight[e] * (r ? r.wr : (state.base[id] ?? 50));
+      if (r) known += weight[e];
+    }
+    if (known / total < 0.3) continue; // 对常见上单几乎没数据的不排
+    const b = bonusOf(id);
+    rows.push({ id, tier, wr: sum / total, ...b, score: sum / total + b.bonus });
+  }
+  rows.sort((x, y) => y.score - x.score);
+  const order = state.pool.blindOrder.filter((id) => tierOf(id));
+  return [...order.map((id) => rows.find((r) => r.id === id) || { id, tier: tierOf(id), wr: null, reasons: [] }),
+    ...rows.filter((r) => !order.includes(r.id))];
+}
+
+// ---------- 画界面 ----------
+function renderGrid() {
+  const d = state.data[state.server];
+  const enemies = d.order.slice(0, GRID_SIZE);
+  const comp = anyOn();
+  $('#grid').innerHTML = enemies.map((e) => {
+    const top = myPicks(e)[0];
+    const changed = comp && top && myPicks(e, false)[0]?.id !== top.id;
+    const pick = top ? `<span class="pick c-${band(top.wr).key}">${nameOf(top.id)}</span>` : '<span class="pick c-none">—</span>';
+    return `<button class="cell${changed ? ' changed' : ''}" data-id="${e}" type="button"><img src="${icon(e)}" alt="" loading="lazy"><span class="en">${nameOf(e)}</span>${pick}</button>`;
+  }).join('');
+}
+
+function renderBlind() {
+  const list = blindList();
+  const [first, second] = list;
+  $('#blind').innerHTML = `先选：<b>${nameOf(first.id)}</b>${second ? `　没了就 ${nameOf(second.id)}` : ''}<span class="more">备选 ›</span>`;
+}
+
+function renderComp() {
+  const chip = (t) => {
+    const on = isOn(t.key);
+    const manual = t.key in state.override;
+    return `<button type="button" class="chip${on ? ' on' : ''}${on && !manual ? ' auto' : ''}" data-key="${t.key}">${t.label}</button>`;
+  };
+  const filled = [...state.comp.ally, ...state.comp.enemy].filter(Boolean).length;
+  $('#comp').innerHTML =
+    `<div class="chips"><span class="side">我方</span>${TOGGLES.filter((t) => t.side === 'ally').map(chip).join('')}</div>` +
+    `<div class="chips"><span class="side">对面</span>${TOGGLES.filter((t) => t.side === 'enemy').map(chip).join('')}</div>` +
+    `<div class="comp-actions"><button type="button" id="compOpen">填阵容${filled ? `（${filled}）` : ''} ›</button>` +
+    (filled || Object.keys(state.override).length ? '<button type="button" id="compClear">清空</button>' : '') + '</div>';
+}
+
+// ---------- 对位笔记 ----------
+// Terry 自己的笔记放最上面；101 是腾讯 AI 写的，质量参差，只当参考
+const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const pairNotes = (mine, enemy) => state.notes?.pair?.[mine]?.[enemy] || [];
+const aiNote = (mine, enemy) => state.notes?.ai?.[mine]?.[enemy] || null;
+const hasNote = (mine, enemy) => pairNotes(mine, enemy).length > 0 || !!aiNote(mine, enemy);
+const myNotesHtml = (list) => list.map((n) => `<p class="mynote"><small>${esc(n.date)}</small>${esc(n.text)}</p>`).join('');
+
+function aiHtml(n, mine, enemy) {
+  const sec = (title, body) => (body ? `<details class="sub"><summary>${title}</summary>${body}</details>` : '');
+  const lines = (arr, label) => arr.map(([t, s]) => `<p>${t ? `<b>${esc(label(t))}</b>` : ''}${esc(s)}</p>`).join('');
+  const plain = (arr) => arr.map((s) => `<p>${esc(s)}</p>`).join('');
+  return `<div class="ai"><div class="src">101 腾讯 AI · ${nameOf(mine)}打${nameOf(enemy)}国服胜率 ${n.wr}%（${n.games} 局）</div>` +
+    (n.summary ? `<p class="sum">${esc(n.summary)}</p>` : '') +
+    sec('对线', lines(n.laning, (t) => `${t} 级`)) +
+    sec('技能应对', lines(n.skills, (t) => t)) +
+    sec('出装', plain(n.items)) +
+    sec('符文', plain(n.runes)) +
+    sec('召唤师技能', n.spells ? `<p>${esc(n.spells)}</p>` : '') +
+    sec('团战', n.team ? `<p>${esc(n.team)}</p>` : '') + '</div>';
+}
+
+// 一行英雄；传了 enemy 且这对有笔记，就做成能点开的
+function rowHtml(r, enemy) {
+  const b = r.wr != null ? band(r.wr) : null;
+  // 信息标签：只标出来，不加分
+  const c = state.champs[r.id] || {};
+  const infos = [['shred', '破甲'], ['wall', '挡飞行道具'], ['global', '全图支援'], ['split', '分带']].filter(([k]) => c[k]).map(([, l]) => `<span class="info">${l}</span>`).join('');
+  const plus = (r.reasons?.length ? `<span class="plus">+${r.reasons.join(' +')}</span>` : '') + infos;
+  const mine = enemy ? pairNotes(r.id, enemy) : [];
+  const ai = enemy ? aiNote(r.id, enemy) : null;
+  const mark = mine.length ? '<span class="nt mine">笔记</span>' : ai ? '<span class="nt">101</span>' : '';
+  const row = `<div class="row"><img src="${icon(r.id)}" alt=""><span class="nm">${nameOf(r.id)}${tierTag(r.tier)}${mark}${plus}</span>` +
+    `<span class="wr ${b ? `c-${b.key}` : 'c-none'}">${r.wr != null ? fmt(r.wr) : '—'}</span>` +
+    `<span class="g">${r.games != null && b ? `${r.games} 局 · ${b.label}` : ''}</span></div>`;
+  if (!mark) return row;
+  return `<details class="nrow"><summary>${row}</summary><div class="notes">${myNotesHtml(mine)}${ai ? aiHtml(ai, r.id, enemy) : ''}</div></details>`;
+}
+
+function compNote() {
+  const on = TOGGLES.filter((t) => isOn(t.key)).map((t) => t.label);
+  return on.length ? `<div class="note">阵容开关：${on.join('、')}。合阵容的英雄（标了 + 的）排序时每合一项加 ${BONUS} 个点（半前排补前排加一半），最多加 ${BONUS_CAP} 个点；档位门槛不变，显示的胜率也不含加分。</div>` : '';
+}
+
+function openEnemy(enemy, refresh = false) {
+  const d = state.data[state.server];
+  const minePicks = myPicks(enemy);
+  const mine = minePicks.slice(0, 8);
+  // 池子就是全部英雄，「没过门槛」那一列只列被档位门槛挡掉的，免得和上面重复
+  const shown = new Set(minePicks.map((r) => r.id));
+  const all = allCounters(enemy).filter((r) => !shown.has(r.id) && r.wr >= BANDS[1].min).slice(0, 6);
+  const games = d.games[enemy] || 0;
+  // 上面两列没列到、但有笔记的对位（比如先选拿了奥恩，对面后出），收在最下面
+  const listed = new Set([...mine, ...all].map((r) => r.id));
+  const others = state.notes ? state.list.filter((id) => id !== enemy && !listed.has(id) && hasNote(id, enemy))
+    .map((id) => ({ id, tier: tierOf(id), mine: pairNotes(id, enemy).length, ...(wrOf(id, enemy) || { wr: null, games: null }) }))
+    .sort((x, y) => y.mine - x.mine || (y.wr ?? 0) - (x.wr ?? 0)) : [];
+  const general = state.notes?.general?.[enemy] || [];
+  const anyNotes = general.length || others.length || [...mine, ...all].some((r) => hasNote(r.id, enemy));
+  state.openEnemy = enemy;
+  $('#sheetBody').innerHTML =
+    `<div class="head"><img src="${icon(enemy)}" alt=""><div><h2>对面 ${nameOf(enemy)}</h2><small>${d.label} · 这个英雄上单共 ${games.toLocaleString()} 局</small></div></div>` +
+    (general.length ? `<h3>你的笔记 <small>对面${nameOf(enemy)}，拿谁都要注意</small></h3>${myNotesHtml(general)}` : '') +
+    `<h3>你拿 <small>过了档位门槛，按对位胜率排${anyOn() ? '（含阵容加分）' : ''}</small></h3>` +
+    (mine.length ? mine.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有够场次的对位数据。</div>') +
+    `<h3>数据上也克它，但没过你的档位门槛</h3>` +
+    (all.length ? all.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有。数据上占优势的英雄都已经在上面了。</div>') +
+    (others.length ? `<details class="others"><summary>其他有笔记的对位（${others.length}）</summary>${others.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
+    compNote() +
+    (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。</div>` : '') +
+    `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。少于 ${MIN_GAMES} 局的对位不算；其余按 ${K} 局的权重往 50% 拉，场次少的不会因为偶然结果排到前面。</div>`;
+  if (!$('#sheet').open) $('#sheet').showModal();
+  if (!refresh) $('#sheet .sheet').scrollTop = 0;
+}
+
+// 笔记晚到：正在看详情的话，原地刷新（已展开的会收起，所以只在没展开时刷新）
+async function loadNotes() {
+  try { state.notes = await getJson('data/notes.json'); } catch { return; }
+  if ($('#sheet').open && state.openEnemy && !$('#sheetBody details[open]')) openEnemy(state.openEnemy, true);
+}
+
+function openBlind() {
+  state.openEnemy = null;
+  const list = blindList().slice(0, 10);
+  $('#sheetBody').innerHTML =
+    `<div class="head"><div><h2>先选</h2><small>${state.data[state.server].label} · 对面上单还没出</small></div></div>` +
+    `<h3>顺序 <small>奥恩 → 厄加特 → 其余 4、5 档按平均胜率${anyOn() ? '（含阵容加分）' : ''}</small></h3>` +
+    list.map((r) => rowHtml({ ...r, games: null })).join('') +
+    compNote() +
+    `<div class="note">平均胜率 = 对出场最多的 ${BLIND_POOL} 个上单的胜率，按它们的出场次数加权。版本强不强、被克多不多都算在里面。</div>`;
+  $('#sheet').showModal();
+}
+
+// ---------- 阵容面板 ----------
+function slotHtml(side, i) {
+  const id = state.comp[side][i];
+  const sel = state.slot.side === side && state.slot.i === i;
+  return `<button type="button" class="slot${sel ? ' sel' : ''}${id ? ' filled' : ''}" data-side="${side}" data-i="${i}">` +
+    (id ? `<img src="${icon(id)}" alt=""><span>${nameOf(id)}</span>` : '<b>+</b>') + '</button>';
+}
+
+function renderCompSheet() {
+  const notes = state.auto.notes;
+  const auto = TOGGLES.filter((t) => state.auto.on.has(t.key)).map((t) => t.label);
+  $('#slots').innerHTML =
+    `<h3>我方队友 <small>不算你自己</small></h3><div class="slots">${[0, 1, 2, 3].map((i) => slotHtml('ally', i)).join('')}</div>` +
+    `<h3>对面</h3><div class="slots">${[0, 1, 2, 3, 4].map((i) => slotHtml('enemy', i)).join('')}</div>`;
+  $('#compSummary').innerHTML =
+    [notes.ally || '我方填满 2 个以上开始判断', notes.enemy || '对面填满 3 个以上开始判断'].map((s) => `<div>${s}</div>`).join('') +
+    `<div class="auto-on">自动打开：${auto.length ? auto.join('、') : '无'}</div>` +
+    '<div class="hint">点已填的格子可以清掉重填。判断不对就在页面上直接点开关改，手动的优先。</div>';
+}
+
+function openComp() {
+  state.openEnemy = null;
+  const firstEmpty = ['ally', 'enemy'].flatMap((s) => state.comp[s].map((v, i) => (v ? null : { side: s, i }))).find(Boolean);
+  state.slot = firstEmpty || { side: 'ally', i: 0 };
+  $('#sheetBody').innerHTML =
+    '<div class="head"><div><h2>填阵容</h2><small>选人空闲时填，开关会自动算好</small></div></div>' +
+    '<div id="slots"></div>' +
+    '<input id="cq" class="cq" type="search" placeholder="搜英雄，填进选中的格子" autocomplete="off">' +
+    '<div id="cres" class="results static"></div>' +
+    '<div id="compSummary" class="summary"></div>';
+  renderCompSheet();
+  $('#sheet').showModal();
+}
+
+function nextEmptySlot(after) {
+  const order = ['ally', 'enemy'].flatMap((s) => state.comp[s].map((_, i) => ({ side: s, i })));
+  const start = order.findIndex((x) => x.side === after.side && x.i === after.i);
+  for (let k = 1; k <= order.length; k++) {
+    const x = order[(start + k) % order.length];
+    if (!state.comp[x.side][x.i]) return x;
+  }
+  return after;
+}
+
+// ---------- 搜索 ----------
+function search(q) {
+  q = q.trim().toLowerCase();
+  if (!q) return [];
+  return state.list
+    .map((id) => state.champs[id])
+    .filter((c) => [c.name, c.title, c.epithet, c.id, c.keywords].join(',').toLowerCase().includes(q))
+    .slice(0, 12);
+}
+
+const resultsHtml = (hits) => hits.map((c) => `<button type="button" data-id="${c.id}"><img src="${icon(c.id)}" alt=""><span>${c.name} <small>${c.title}</small></span></button>`).join('');
+
+function renderResults() {
+  const hits = search($('#q').value);
+  const box = $('#results');
+  box.hidden = hits.length === 0;
+  box.innerHTML = resultsHtml(hits);
+}
+
+function renderFoot() {
+  const d = state.data[state.server];
+  $('#foot').innerHTML = `数据：${d.source}，${d.fetched} 拉取。<br>网格是这个服上单出场最多的 ${GRID_SIZE} 个，按出场次数排；其余的在上面搜。格子带亮边的，是阵容开关把推荐换了人。`;
+}
+
+// ---------- 切服 ----------
+async function setServer(server) {
+  if (!state.data[server]) state.data[server] = await getJson(`data/${server}.json`);
+  state.server = server;
+  state.base = computeBase(state.data[server]);
+  try { localStorage.setItem('server', server); } catch {}
+  document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.server === server)));
+  renderBlind();
+  renderGrid();
+  renderFoot();
+}
+
+// ---------- 屏幕常亮 ----------
+let wakeLock = null;
+async function keepAwake() {
+  try { if (!wakeLock && document.visibilityState === 'visible') { wakeLock = await navigator.wakeLock?.request('screen'); wakeLock?.addEventListener('release', () => { wakeLock = null; }); } } catch {}
+}
+
+// ---------- 启动 ----------
+async function main() {
+  const [champs, pool] = await Promise.all([getJson('data/champions.json'), getJson('data/pool.json')]);
+  for (const c of champs) state.champs[c.id] = c;
+  state.list = champs.map((c) => c.id);
+  state.pool = pool;
+  loadComp();
+  analyze();
+  renderComp();
+
+  let saved = null;
+  try { saved = localStorage.getItem('server'); } catch {}
+  await setServer(saved === 'na' ? 'na' : 'cn');
+
+  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => setServer(b.dataset.server)));
+  $('#grid').addEventListener('click', (e) => { const c = e.target.closest('.cell'); if (c) openEnemy(c.dataset.id); });
+  $('#blind').addEventListener('click', openBlind);
+  $('#q').addEventListener('input', renderResults);
+  $('#results').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $('#q').value = ''; renderResults(); $('#q').blur(); openEnemy(b.dataset.id);
+  });
+
+  // 阵容开关：点一下切换，和自动判断一致时回到自动
+  $('#comp').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (chip) {
+      const key = chip.dataset.key;
+      const next = !isOn(key);
+      if (next === state.auto.on.has(key)) delete state.override[key]; else state.override[key] = next;
+      compChanged();
+      return;
+    }
+    if (e.target.closest('#compOpen')) openComp();
+    if (e.target.closest('#compClear')) {
+      state.comp = { ally: [null, null, null, null], enemy: [null, null, null, null, null] };
+      state.override = {};
+      compChanged();
+    }
+  });
+
+  // 阵容面板（和详情共用一个弹层）
+  $('#sheetBody').addEventListener('click', (e) => {
+    const slot = e.target.closest('.slot');
+    if (slot) {
+      const side = slot.dataset.side, i = Number(slot.dataset.i);
+      if (state.comp[side][i]) { state.comp[side][i] = null; compChanged(); }
+      state.slot = { side, i };
+      renderCompSheet();
+      $('#cq')?.focus();
+      return;
+    }
+    const hit = e.target.closest('#cres button');
+    if (hit) {
+      state.comp[state.slot.side][state.slot.i] = hit.dataset.id;
+      state.slot = nextEmptySlot(state.slot);
+      $('#cq').value = ''; $('#cres').innerHTML = '';
+      compChanged();
+      renderCompSheet();
+      $('#cq').focus();
+    }
+  });
+  $('#sheetBody').addEventListener('input', (e) => {
+    if (e.target.id === 'cq') $('#cres').innerHTML = resultsHtml(search(e.target.value).slice(0, 8));
+  });
+
+  $('#sheet .close').addEventListener('click', () => $('#sheet').close());
+  $('#sheet').addEventListener('close', () => { state.openEnemy = null; });
+  $('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) $('#sheet').close(); });
+
+  loadNotes(); // 不等它：速查表先能用，笔记是选完人才看的
+
+  keepAwake();
+  document.addEventListener('click', keepAwake);
+  document.addEventListener('visibilitychange', keepAwake);
+  // 离线缓存只在正式网址开；本地预览（localhost）不开，免得改了代码还看到旧的
+  const local = ['localhost', '127.0.0.1'].includes(location.hostname);
+  if ('serviceWorker' in navigator && !local && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+main().catch((e) => { document.body.insertAdjacentHTML('beforeend', `<p style="padding:12px;color:#ef6b6b">加载失败：${e.message}</p>`); });

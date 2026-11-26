@@ -1,0 +1,224 @@
+// 把 data/raw/ 的原始数据整理成网页用的文件，写到 web/。改了英雄池或拉了新数据后跑：node tools/build.mjs
+//   web/data/champions.json  英雄名字、外号、搜索关键词
+//   web/data/pool.json       档位（来自 data/英雄池.json）
+//   web/data/na.json         美服：上单出场顺序 + 对位表
+//   web/data/cn.json         国服：上单出场顺序 + 对位表（韩服打底，101 的两头各 5 个覆盖）
+//   web/data/notes.json      对位笔记：Terry 自己的 + 101 腾讯 AI 写的对位打法（网页打开后再加载）
+//   web/icons/*.jpg          英雄头像（原图在 data/raw/icons/，没有才下载；压成 JPEG）
+//   web/sw.js                离线缓存（文件清单每次重新生成）
+import { readFile, writeFile, mkdir, access, readdir, unlink, stat } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const WEB = join(ROOT, 'web');
+const readJson = async (p) => JSON.parse(await readFile(join(ROOT, p), 'utf8'));
+
+const { ddVersion, champions } = await readJson('data/raw/champions.json');
+const ugg = await readJson('data/raw/ugg.json');
+const cn101 = await readJson('data/raw/cn101.json');
+const poolSrc = await readJson('data/英雄池.json');
+const nick = await readJson('data/外号.json');
+
+const idByKey = Object.fromEntries(champions.map((c) => [c.key, c.id]));
+
+// 阵容开关用的英雄标签：伤害类型来自数据（data/raw/attrs.json），其余来自 data/英雄标签.json
+// 前排分两档：硬前排 front=1，半前排 front=0.5
+let attrs = {};
+try { attrs = (await readJson('data/raw/attrs.json')).attrs; } catch { console.warn('没有 data/raw/attrs.json，先跑 node tools/fetch-attrs.mjs'); }
+const tagSrc = await readJson('data/英雄标签.json');
+const tagSet = (k) => new Set(tagSrc[k] || []);
+const TAGS = {
+  engage: tagSet('开团'), engageSemi: tagSet('开团_半'), dive: tagSet('突进'), antiTank: tagSet('克坦克'),
+  antiAD: tagSet('扛物理'), antiAP: tagSet('扛魔法'), antiDive: tagSet('抗突进'),
+  frontHard: tagSet('前排_硬'), frontSemi: tagSet('前排_半'),
+  antiAuto: tagSet('克普攻'), auto: tagSet('普攻型'),
+};
+function guessDmg(a) {
+  if (!a?.info) return 'AD';
+  return a.info.magic > a.info.attack + 1 ? 'AP' : a.info.attack > a.info.magic + 1 ? 'AD' : 'BOTH';
+}
+// 每个标签都可以有「_半」名单：在主名单里算 1，在「_半」名单里算 0.5
+const level = (name, id) => (tagSet(name).has(id) ? 1 : tagSet(`${name}_半`).has(id) ? 0.5 : 0);
+function traitsOf(id) {
+  const a = attrs[id];
+  const dmg = a?.dmgMain || guessDmg(a);
+  const t = { dmg, dmgTop: a?.dmgTop || dmg };
+  const set = (k, v) => { if (v) t[k] = v; };
+  set('front', level('前排_硬', id) || (TAGS.frontSemi.has(id) ? 0.5 : 0));
+  set('engage', level('开团', id));
+  set('dive', level('突进', id));
+  set('antiTank', level('克坦克', id));
+  set('antiAD', level('扛物理', id)); // 只看技能，硬前排不自动算（11-26 Terry 定）
+  set('antiAP', level('扛魔法', id));
+  set('antiDive', level('抗突进', id));
+  set('antiAuto', level('克普攻', id));
+  set('auto', level('普攻型', id));
+  // 下面两个只在详情里标出来，不加分
+  set('shred', level('破甲', id)); // 技能能削抗性，帮队友打坦克
+  set('wall', level('挡飞行道具', id)); // 风墙这类，挡远程普攻和技能弹道
+  set('global', level('全图支援', id));
+  set('split', level('分带', id));
+  return t;
+}
+for (const k of ['engage', 'engageSemi', 'dive', 'antiTank', 'antiAD', 'antiAP', 'antiDive', 'frontHard', 'frontSemi', 'antiAuto', 'auto']) {
+  for (const id of TAGS[k]) if (!champions.some((c) => c.id === id)) console.warn(`英雄标签里有不认识的 ID：${id}（${k}）`);
+}
+
+// 对位表 m[A][B] = [A 的胜场, 场次]（A 打 B，上单）
+function matrixFromUgg(region) {
+  const m = {};
+  for (const [aKey, opps] of Object.entries(ugg[region])) {
+    const a = idByKey[aKey]; if (!a) continue;
+    for (const [bKey, [oppWins, games]] of Object.entries(opps)) {
+      const b = idByKey[bKey]; if (!b || games <= 0) continue;
+      (m[a] ||= {})[b] = [games - oppWins, games];
+    }
+  }
+  // 只有一方有记录时，用另一方补上
+  for (const a of Object.keys(m)) for (const [b, [w, g]] of Object.entries(m[a])) {
+    if (!m[b]?.[a]) (m[b] ||= {})[a] = [g - w, g];
+  }
+  return m;
+}
+
+function gamesByChampion(m) {
+  return Object.fromEntries(Object.entries(m).map(([a, opps]) => [a, Object.values(opps).reduce((s, [, g]) => s + g, 0)]));
+}
+
+// ---------- 美服 ----------
+const na = matrixFromUgg('na');
+const naGames = gamesByChampion(na);
+const naOrder = Object.keys(naGames).sort((x, y) => naGames[y] - naGames[x]);
+
+// ---------- 国服：韩服打底，101 覆盖两头 ----------
+const cn = matrixFromUgg('kr');
+let overrides = 0;
+for (const [aKey, { bad, good }] of Object.entries(cn101.matchups)) {
+  const a = idByKey[aKey]; if (!a) continue;
+  for (const [bKey, wr, games] of [...bad, ...good]) {
+    const b = idByKey[bKey]; if (!b || !games) continue;
+    const w = Math.round((wr * games) / 100);
+    (cn[a] ||= {})[b] = [w, games];
+    (cn[b] ||= {})[a] = [games - w, games];
+    overrides++;
+  }
+}
+const cnTop = cn101.top.map((t) => idByKey[t.key]).filter(Boolean);
+const krGames = gamesByChampion(cn);
+const cnOrder = [...cnTop, ...Object.keys(krGames).filter((c) => !cnTop.includes(c)).sort((x, y) => krGames[y] - krGames[x])];
+
+// ---------- 对位笔记 ----------
+// Terry 自己的（data/对位笔记.json，他口头说、用 tools/note.mjs 加）+ 101 腾讯 AI 写的对位打法（data/raw/cn101_notes.json）
+// 101 的文字用 # 分段，分等级打法写成「1_……」「3-4_……」，技能应对写成「Q_……」，这里拆好给网页
+const myNotes = await readJson('data/对位笔记.json');
+let aiSrc = { notes: {} };
+try { aiSrc = await readJson('data/raw/cn101_notes.json'); } catch { console.warn('没有 data/raw/cn101_notes.json，先跑 node tools/fetch-data.mjs'); }
+const parts = (s) => (s || '').split('#').map((x) => x.trim()).filter(Boolean);
+const tagged = (s) => parts(s).map((x) => { const i = x.indexOf('_'); return i > 0 && i <= 4 ? [x.slice(0, i), x.slice(i + 1).trim()] : ['', x]; });
+const aiNotes = {};
+let aiCount = 0;
+for (const [aKey, opps] of Object.entries(aiSrc.notes)) {
+  const a = idByKey[aKey]; if (!a) continue;
+  for (const [bKey, n] of Object.entries(opps)) {
+    const b = idByKey[bKey]; if (!b) continue;
+    (aiNotes[a] ||= {})[b] = {
+      wr: n.wr, games: n.games, summary: n.summary || '', laning: tagged(n.laning), skills: tagged(n.skill_responses),
+      items: parts(n.counter_items), runes: parts(n.key_runes), spells: n.summoner_spells || '', team: n.teamfight_plan || '',
+    };
+    aiCount++;
+  }
+}
+const ids = new Set(champions.map((c) => c.id));
+for (const id of [...Object.keys(myNotes['通用']), ...Object.keys(myNotes['对位']), ...Object.values(myNotes['对位']).flatMap(Object.keys)]) {
+  if (!ids.has(id)) console.warn(`对位笔记里有不认识的 ID：${id}`);
+}
+const myCount = Object.values(myNotes['通用']).length + Object.values(myNotes['对位']).reduce((s, o) => s + Object.keys(o).length, 0);
+
+// ---------- 写文件 ----------
+await mkdir(join(WEB, 'data'), { recursive: true });
+await mkdir(join(WEB, 'icons'), { recursive: true });
+
+const champOut = champions.map((c) => ({ id: c.id, name: nick[c.id] || c.title, title: c.title, epithet: c.name, keywords: c.keywords, ...traitsOf(c.id) }));
+await writeFile(join(WEB, 'data', 'champions.json'), JSON.stringify(champOut));
+await writeFile(join(WEB, 'data', 'pool.json'), JSON.stringify({ blindOrder: poolSrc.blind_order, tiers: poolSrc.tiers }));
+await writeFile(join(WEB, 'data', 'na.json'), JSON.stringify({
+  label: '美服', source: `U.GG 美服黄金+，${ugg.patches.join(' + ').replace(/_/g, '.')}`, fetched: ugg.fetched,
+  order: naOrder, games: naGames, m: na,
+}));
+await writeFile(join(WEB, 'data', 'cn.json'), JSON.stringify({
+  label: '国服', source: `101 国服黄金+ ${cn101.version}（两头）+ U.GG 韩服黄金+ ${ugg.patches.join(' + ').replace(/_/g, '.')}（其余）`, fetched: cn101.fetched,
+  order: cnOrder, cnListed: cnTop.length, games: krGames, m: cn,
+}));
+await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
+  general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,
+  aiSource: `101 国服黄金+ ${aiSrc.version || ''}，${aiSrc.fetched || ''} 拉取`,
+}));
+
+// 头像：原图（Data Dragon 128×128 PNG，约 28KB）存 data/raw/icons/，没有才下载；
+// 网页用的压成 JPEG（质量 85，约 5.6KB），放大 3 倍看和原图几乎没差别（11-26 对比过）。
+// 用 Windows 自带的编码器（PowerShell 调 WPF），不用装东西。改了 ICON_QUALITY 要先删掉 web/icons/ 再跑。
+const ICON_QUALITY = 85;
+const RAW_ICONS = join(ROOT, 'data', 'raw', 'icons');
+const exists = (p) => access(p).then(() => true, () => false);
+await mkdir(RAW_ICONS, { recursive: true });
+let downloaded = 0;
+const toEncode = [];
+for (const c of champions) {
+  const src = join(RAW_ICONS, `${c.id}.png`);
+  if (!(await exists(src))) {
+    const r = await fetch(`https://ddragon.leagueoflegends.com/cdn/${ddVersion}/img/champion/${c.id}.png`);
+    if (!r.ok) { console.warn(`头像下载失败：${c.id}（${r.status}）`); continue; }
+    await writeFile(src, Buffer.from(await r.arrayBuffer()));
+    downloaded++;
+  }
+  if (!(await exists(join(WEB, 'icons', `${c.id}.jpg`)))) toEncode.push(c.id);
+}
+if (toEncode.length) encodeIcons(toEncode);
+// web/icons/ 里只留当前英雄的 JPEG（离线缓存会把这个目录整个列进去）
+const keepIcons = new Set(champions.map((c) => `${c.id}.jpg`));
+for (const f of await readdir(join(WEB, 'icons'))) {
+  if (!keepIcons.has(f)) { await unlink(join(WEB, 'icons', f)); console.log(`删掉多余的头像：${f}`); }
+}
+
+function encodeIcons(ids) {
+  if (process.platform !== 'win32') throw new Error('压缩头像用的是 Windows 自带的编码器，要在 Windows 上跑 build');
+  // 路径都是相对项目根目录的英文路径，避开 PowerShell 5.1 对中文路径的编码问题
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationCore
+foreach ($id in $env:ICON_IDS.Split(',')) {
+  $in = [IO.File]::OpenRead("data/raw/icons/$id.png")
+  $frame = [Windows.Media.Imaging.BitmapDecoder]::Create($in, 'PreservePixelFormat', 'OnLoad').Frames[0]
+  $in.Close()
+  $enc = New-Object Windows.Media.Imaging.JpegBitmapEncoder
+  $enc.QualityLevel = [int]$env:ICON_QUALITY
+  $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($frame))
+  $out = [IO.File]::Create("web/icons/$id.jpg"); $enc.Save($out); $out.Close()
+}`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    cwd: ROOT, encoding: 'utf8',
+    env: { ...process.env, ICON_IDS: ids.join(','), ICON_QUALITY: String(ICON_QUALITY) },
+  });
+  if (r.status !== 0) throw new Error(`压缩头像失败：${r.error || r.stderr}`);
+}
+
+// 离线缓存：把所有文件列进 sw.js，内容一变缓存名就变
+const files = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon.svg',
+  'data/champions.json', 'data/pool.json', 'data/na.json', 'data/cn.json', 'data/notes.json',
+  ...(await readdir(join(WEB, 'icons'))).map((f) => `icons/${f}`)];
+const hash = createHash('sha1');
+for (const f of files) { if (f === './') continue; try { hash.update(await readFile(join(WEB, f))); } catch {} }
+const version = hash.digest('hex').slice(0, 10);
+const template = await readFile(join(ROOT, 'tools', 'sw.template.js'), 'utf8');
+await writeFile(join(WEB, 'sw.js'), template.replace('__VERSION__', version).replace('__FILES__', JSON.stringify(files)));
+
+console.log(`美服：${naOrder.length} 个英雄有上单数据；国服：101 上单榜 ${cnTop.length} 个，覆盖 ${overrides} 个对位`);
+console.log(`对位笔记：Terry 的 ${myCount} 条，101 AI 打法 ${aiCount} 对`);
+let iconBytes = 0;
+for (const f of keepIcons) iconBytes += (await stat(join(WEB, 'icons', f)).catch(() => ({ size: 0 }))).size;
+console.log(`头像：新下载 ${downloaded} 个，新压缩 ${toEncode.length} 个，web/icons/ 共 ${Math.round(iconBytes / 1024)}KB`);
+console.log(`离线缓存版本 ${version}，${files.length} 个文件`);

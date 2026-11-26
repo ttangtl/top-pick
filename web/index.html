@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1216">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="上单速查">
+  <title>上单速查</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <h1>上单速查</h1>
+      <div class="seg" role="tablist" aria-label="服务器">
+        <button data-server="cn" role="tab">国服</button>
+        <button data-server="na" role="tab">美服</button>
+      </div>
+    </div>
+    <button id="blind" class="blind" type="button"></button>
+    <div id="comp" class="comp" aria-label="阵容开关"></div>
+    <div class="search">
+      <input id="q" type="search" placeholder="搜对面上单：名字、外号、拼音" autocomplete="off" enterkeyhint="search">
+      <div id="results" class="results" hidden></div>
+    </div>
+  </header>
+
+  <main id="grid" class="grid" aria-label="对面上单 → 你拿谁"></main>
+  <footer id="foot"></footer>
+
+  <dialog id="sheet">
+    <div class="sheet">
+      <button class="close" type="button" aria-label="关闭">×</button>
+      <div id="sheetBody"></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

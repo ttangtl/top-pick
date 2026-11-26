@@ -1,0 +1,45 @@
+{
+  "说明": "阵容开关用的英雄标签。伤害类型（AD / AP / 混合）由数据自动算（OP.GG 真实伤害统计，见 tools/fetch-attrs.mjs），下面这些按技能判断，Terry 可以直接改。改完跑 node tools/build.mjs。英雄用英文 ID（见 data/外号.json）。每个标签可以有「_半」名单，算半个。2026-11-26 和 Terry 逐个过完，规则和决定见 docs/标签核对记录.md。扛物理 / 扛魔法只看技能，硬前排不自动算。",
+
+  "前排_硬": ["Ornn", "Malphite", "Sion", "Chogath", "DrMundo", "KSante", "Maokai", "Sejuani", "Zac", "Rammus", "Nautilus", "Leona", "Alistar", "Braum", "Amumu", "Poppy", "Shen", "Galio", "Nunu", "Skarner", "TahmKench", "Rell"],
+
+  "前排_半": ["Sett", "Darius", "Garen", "Volibear", "Udyr", "Trundle", "Olaf", "Mordekaiser", "Illaoi", "Urgot", "Renekton", "Nasus", "Warwick", "Shyvana", "JarvanIV", "XinZhao", "Hecarim", "MonkeyKing", "Vi", "Gnar", "Jax", "Yorick", "Aatrox", "Kled", "Gragas", "Singed", "Thresh", "Taric", "Zaahen"],
+
+  "开团": ["Ornn", "Malphite", "Sion", "Sejuani", "Zac", "Rammus", "Amumu", "Nautilus", "Leona", "Alistar", "Rell", "Maokai", "Nunu", "Skarner", "Gragas", "JarvanIV", "Vi", "Hecarim", "Kennen", "MonkeyKing", "Diana", "Rakan", "Blitzcrank", "Thresh", "Shen", "Lissandra", "Annie", "Lillia", "Kled", "Varus", "Ashe", "Neeko", "Fiddlesticks", "Ambessa", "LeeSin", "Bard"],
+
+  "突进_说明": "官方突进战士 + 刺客（data/官方分类.json），Terry 11-26 定的；安蓓萨、洛克维基没收录，按判断算进来。",
+
+  "突进": ["Briar", "Camille", "Diana", "Hecarim", "Irelia", "JarvanIV", "LeeSin", "Olaf", "RekSai", "Rengar", "Vi", "Warwick", "MonkeyKing", "Akali", "Aurora", "Ekko", "Evelynn", "Fizz", "Kassadin", "Katarina", "Khazix", "Naafiri", "Nocturne", "Pyke", "Qiyana", "Shaco", "Talon", "Yone", "Zed", "Ambessa", "Locke", "Leblanc"],
+
+  "克坦克": ["Vayne", "Gwen", "Fiora", "Camille", "Trundle", "Mordekaiser", "Darius", "Brand", "KogMaw", "Varus", "Vi", "Lillia", "Viego", "Kayn", "Olaf", "Urgot", "Nasus", "DrMundo", "Sett", "Illaoi", "Zaahen", "Aatrox", "Warwick", "Yorick", "Swain", "MasterYi", "Amumu", "Belveth"],
+
+  "扛物理": ["MonkeyKing", "Malphite", "Amumu"],
+
+  "扛魔法": ["Kassadin", "Galio", "Morgana"],
+
+  "抗突进": ["Poppy", "Shen", "Galio", "Lissandra", "Malzahar", "Mordekaiser", "Singed", "Annie", "Cassiopeia", "Morgana", "Janna", "Lulu", "Braum", "Zilean", "TahmKench", "Chogath", "Kayle", "KSante", "Fiddlesticks", "Veigar", "Karma", "Vex", "Taliyah", "Soraka", "Zyra", "Kindred", "Taric", "Thresh", "Milio", "Nami", "Renata"],
+
+  "开团_半": ["Sett", "Poppy", "Camille", "Warwick", "Yone", "Volibear", "Gnar", "Pantheon", "Kalista", "Morgana", "Qiyana", "Azir", "Orianna", "Seraphine", "Nami", "Renata"],
+
+  "克普攻": ["Teemo", "Malphite", "Jax", "Shen", "Yasuo", "Rammus", "Braum", "Nasus", "Nilah"],
+
+  "普攻型": ["Aphelios", "Ashe", "Caitlyn", "Draven", "Jinx", "Kaisa", "Kalista", "Kindred", "KogMaw", "Lucian", "MissFortune", "Samira", "Sivir", "Tristana", "Twitch", "Vayne", "Xayah", "Zeri", "Yunara", "Jhin", "Senna", "Akshan", "Graves", "Quinn", "MasterYi", "Tryndamere", "Jax", "Fiora", "Belveth", "Nilah", "Kayle", "XinZhao", "Yasuo", "Yone", "Viego", "Shyvana", "Trundle", "Olaf", "Irelia", "Udyr", "Warwick", "Camille", "Briar", "Locke"],
+
+  "克坦克_半": ["Gangplank", "Chogath", "Ornn", "Malzahar", "Velkoz", "RekSai"],
+
+  "抗突进_半": ["Heimerdinger", "Yorick", "Urgot", "Maokai", "Trundle", "Gragas", "Vayne", "Jayce", "Viktor", "LeeSin", "Tristana", "Syndra", "Azir", "Ivern", "Alistar", "Rammus", "Orianna", "Mel", "Seraphine", "Sona", "Bard"],
+
+  "突进_半": ["Riven", "Renekton", "Ahri", "Kayn"],
+
+  "普攻型_半": ["Riven", "Volibear", "Urgot", "Gnar", "Ezreal"],
+
+  "破甲": ["Sion", "Renekton", "Nasus", "Yorick", "Trundle", "Rumble", "Jayce", "Corki", "KogMaw", "Vi", "JarvanIV"],
+
+  "挡飞行道具": ["Yasuo", "Samira", "Braum", "XinZhao", "Mel"],
+
+  "克普攻_半": ["XinZhao"],
+
+  "全图支援": ["TwistedFate", "Shen", "Galio", "Pantheon", "Gangplank", "Ryze", "Nocturne", "Karthus", "Soraka", "Ashe", "Jinx", "Draven", "Ezreal", "Senna", "Taliyah", "Quinn"],
+
+  "分带": ["Fiora", "Jax", "Tryndamere", "Yorick", "Nasus", "Camille", "Trundle", "Gwen", "Udyr", "Shen", "Kayle", "Illaoi", "Singed", "Heimerdinger", "MasterYi", "Quinn", "Garen", "Riven", "Irelia"]
+}

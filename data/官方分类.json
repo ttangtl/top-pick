@@ -1,0 +1,25 @@
+{
+  "说明": "Riot 官方子分类，抄自 LoL 维基 Champion classes 各页（2026-11-26 查）。维基没列的新英雄不在这里。用来核对 data/英雄标签.json：突进 ≈ 突进战士 + 刺客；开团 ≈ 先锋坦克 + 控制辅助；抗突进 ≈ 守护坦克 + 增益辅助。",
+  "来源": [
+    "https://leagueoflegends.fandom.com/wiki/Champion_classes/Fighter",
+    "https://leagueoflegends.fandom.com/wiki/Champion_classes/Slayer",
+    "https://leagueoflegends.fandom.com/wiki/Champion_classes/Tank",
+    "https://leagueoflegends.fandom.com/wiki/Champion_classes/Controller",
+    "https://leagueoflegends.fandom.com/wiki/Champion_classes/Mage",
+    "https://leagueoflegends.fandom.com/wiki/Champion_classes/Specialist"
+  ],
+  "子分类": {
+    "先锋坦克": ["Alistar", "Amumu", "Gragas", "Leona", "Malphite", "Maokai", "Nautilus", "Nunu", "Rammus", "Rell", "Sejuani", "Sion", "Skarner", "Zac"],
+    "守护坦克": ["Braum", "Galio", "KSante", "Poppy", "Shen", "TahmKench", "Taric"],
+    "重装战士": ["Aatrox", "Darius", "DrMundo", "Garen", "Illaoi", "Mordekaiser", "Nasus", "Sett", "Shyvana", "Trundle", "Udyr", "Urgot", "Volibear", "Yorick"],
+    "突进战士": ["Briar", "Camille", "Diana", "Elise", "Hecarim", "Irelia", "JarvanIV", "LeeSin", "Olaf", "Pantheon", "RekSai", "Renekton", "Rengar", "Vi", "Warwick", "MonkeyKing", "XinZhao"],
+    "刺客": ["Akali", "Akshan", "Aurora", "Diana", "Ekko", "Evelynn", "Fizz", "Kassadin", "Katarina", "Khazix", "Naafiri", "Nocturne", "Pyke", "Qiyana", "Rengar", "Shaco", "Talon", "Yone", "Zed"],
+    "斗士": ["Belveth", "Fiora", "Gwen", "Jax", "KSante", "Kayn", "Kled", "Lillia", "MasterYi", "Nilah", "Riven", "Sylas", "Tryndamere", "Viego", "Yasuo", "Yone"],
+    "控制辅助": ["Bard", "Blitzcrank", "Ivern", "Jhin", "Morgana", "Neeko", "Pyke", "Rakan", "Thresh", "Zyra"],
+    "增益辅助": ["Janna", "Karma", "Lulu", "Milio", "Nami", "Renata", "Senna", "Seraphine", "Sona", "Soraka", "Taric", "Yuumi"],
+    "爆发法师": ["Ahri", "Annie", "Brand", "Karma", "Leblanc", "Lissandra", "Lux", "Neeko", "Orianna", "Seraphine", "Sylas", "Syndra", "TwistedFate", "Veigar", "Vex", "Zoe"],
+    "战斗法师": ["Anivia", "AurelionSol", "Cassiopeia", "Karthus", "Malzahar", "Rumble", "Ryze", "Swain", "Taliyah", "Viktor", "Vladimir"],
+    "炮台法师": ["Hwei", "Jayce", "Lux", "Varus", "Velkoz", "Xerath", "Ziggs"],
+    "特殊": ["Azir", "Chogath", "Fiddlesticks", "Gangplank", "Gnar", "Graves", "Heimerdinger", "Kayle", "Kennen", "Nidalee", "Quinn", "Singed", "Teemo", "Zilean"]
+  }
+}
