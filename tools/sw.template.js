@@ -3,8 +3,12 @@
 const CACHE = 'pick-__VERSION__';
 const FILES = __FILES__;
 
+// cache: 'reload'：直接找服务器要，不用浏览器自己的 HTTP 缓存。GitHub Pages 给每个文件 10 分钟缓存，
+// 不这样的话，发布前 10 分钟内打开过的手机会把旧的网页、数据装进新版本缓存里（11-26 实测）。
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE)
+    .then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
