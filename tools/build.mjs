@@ -21,6 +21,8 @@ const ugg = await readJson('data/raw/ugg.json');
 const cn101 = await readJson('data/raw/cn101.json');
 const poolSrc = await readJson('data/英雄池.json');
 const nick = await readJson('data/外号.json');
+const { 说明: _aliasNote, ...aliases } = await readJson('data/别名.json'); // 搜索用的别名（女枪这类）
+for (const id of Object.keys(aliases)) if (!champions.some((c) => c.id === id)) console.warn(`别名.json 里有不认识的 ID：${id}`);
 
 const idByKey = Object.fromEntries(champions.map((c) => [c.key, c.id]));
 
@@ -141,7 +143,10 @@ const myCount = Object.values(myNotes['通用']).length + Object.values(myNotes[
 await mkdir(join(WEB, 'data'), { recursive: true });
 await mkdir(join(WEB, 'icons'), { recursive: true });
 
-const champOut = champions.map((c) => ({ id: c.id, name: nick[c.id] || c.title, title: c.title, epithet: c.name, keywords: c.keywords, ...traitsOf(c.id) }));
+const champOut = champions.map((c) => ({
+  id: c.id, name: nick[c.id] || c.title, title: c.title, epithet: c.name,
+  keywords: [c.keywords, ...(aliases[c.id] || [])].join(','), ...traitsOf(c.id),
+}));
 await writeFile(join(WEB, 'data', 'champions.json'), JSON.stringify(champOut));
 await writeFile(join(WEB, 'data', 'pool.json'), JSON.stringify({ blindOrder: poolSrc.blind_order, tiers: poolSrc.tiers }));
 await writeFile(join(WEB, 'data', 'na.json'), JSON.stringify({

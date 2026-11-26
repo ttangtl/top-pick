@@ -12,12 +12,13 @@ const readJson = async (p) => JSON.parse(await readFile(join(ROOT, p), 'utf8'));
 
 const { champions } = await readJson('data/raw/champions.json');
 const nick = await readJson('data/外号.json');
+const aliases = await readJson('data/别名.json');
 
 function resolve(q) {
   const s = q.trim().toLowerCase();
   const names = (c) => [c.id, nick[c.id], c.title, c.name].filter(Boolean).map((x) => x.toLowerCase());
   let hits = champions.filter((c) => names(c).includes(s));
-  if (!hits.length) hits = champions.filter((c) => c.keywords.toLowerCase().split(',').includes(s));
+  if (!hits.length) hits = champions.filter((c) => [...c.keywords.split(','), ...(aliases[c.id] || [])].map((x) => x.toLowerCase()).includes(s));
   if (hits.length !== 1) {
     const maybe = champions.filter((c) => [...names(c), c.keywords.toLowerCase()].some((x) => x.includes(s)));
     console.error(`认不出「${q}」${maybe.length ? `，可能是：${maybe.map((c) => `${nick[c.id] || c.title}(${c.id})`).join('、')}` : ''}`);

@@ -2,7 +2,8 @@
 // 规则（和 docs/英雄池访谈记录.md 一致）：
 //   档位门槛：5 什么都敢拿 / 4 只躲被硬克 / 3 平及以上 / 2 优势才拿
 //   过了门槛的英雄按对位胜率排；阵容开关打开时，合阵容的英雄排序时加分（不改门槛）
-//   先选：奥恩 → 厄加特 → 4、5 档里按「对常见上单的平均胜率」排（版本强度和被克风险都在里面）
+//   先选：奥恩 → 厄加特 → 4、5 档里按「对常见上单的平均胜率」排（版本强度和被克风险都在里面）；
+//         开了阵容开关时先比合不合阵容，一样合的奥恩、厄加特优先（见 blindList）
 
 // 胜率收缩：按 500 局的权重往 50% 拉。场次少的对位、冷门英雄的专精玩家（彗、龙王上单这种整体胜率虚高的）
 // 都不会被偶然结果顶到最前面；几千局的真实克制基本不受影响。2026-11-26 对照几组已知克制关系定的。
@@ -193,10 +194,14 @@ function blindList() {
     const b = bonusOf(id);
     rows.push({ id, tier, wr: sum / total, ...b, score: sum / total + b.bonus });
   }
-  rows.sort((x, y) => y.score - x.score);
   const order = state.pool.blindOrder.filter((id) => tierOf(id));
-  return [...order.map((id) => rows.find((r) => r.id === id) || { id, tier: tierOf(id), wr: null, reasons: [] }),
-    ...rows.filter((r) => !order.includes(r.id))];
+  for (const id of order) if (!rows.some((r) => r.id === id)) rows.push({ id, tier: tierOf(id), wr: null, ...bonusOf(id) });
+  // 没开阵容开关：奥恩 → 厄加特 → 其余按平均胜率。
+  // 开了（Terry 11-26 选的 B）：先比合不合阵容（加分多的在前），一样合的里奥恩、厄加特优先，再比平均胜率。
+  // 平均胜率都挤在 49%～51%，所以不直接相加，不然缺前排时波比会排到奥恩前面。
+  const pref = (id) => (order.includes(id) ? order.indexOf(id) : order.length);
+  const comp = anyOn();
+  return rows.sort((x, y) => (comp ? y.bonus - x.bonus : 0) || pref(x.id) - pref(y.id) || (y.wr ?? 0) - (x.wr ?? 0));
 }
 
 // ---------- 画界面 ----------
@@ -318,7 +323,7 @@ function openBlind() {
   const list = blindList().slice(0, 10);
   $('#sheetBody').innerHTML =
     `<div class="head"><div><h2>先选</h2><small>${state.data[state.server].label} · 对面上单还没出</small></div></div>` +
-    `<h3>顺序 <small>奥恩 → 厄加特 → 其余 4、5 档按平均胜率${anyOn() ? '（含阵容加分）' : ''}</small></h3>` +
+    `<h3>顺序 <small>${anyOn() ? '先看合不合阵容，一样合的奥恩、厄加特优先，再按平均胜率' : '奥恩 → 厄加特 → 其余 4、5 档按平均胜率'}</small></h3>` +
     list.map((r) => rowHtml({ ...r, games: null })).join('') +
     compNote() +
     `<div class="note">平均胜率 = 对出场最多的 ${BLIND_POOL} 个上单的胜率，按它们的出场次数加权。版本强不强、被克多不多都算在里面。</div>`;
