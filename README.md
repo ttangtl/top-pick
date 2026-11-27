@@ -63,6 +63,16 @@ node tools/build.mjs
 node tools/serve.mjs        # http://localhost:5178/ ，本地预览不开离线缓存
 ```
 
+## 换电脑
+
+所有东西都在 GitHub 上，项目里只用相对路径，放在哪个盘、哪个文件夹都行。新电脑装 Git 和 Node.js（22 以上），然后：
+
+```
+git clone https://github.com/ttangtl/top-pick.git
+```
+
+不用装依赖包。build 要在 Windows 上跑（只有出新英雄、要压缩新头像时才用到 Windows 自带的编码器）。
+
 ## 目录
 
 - `data/英雄池.json`：档位；`data/英雄标签.json`：阵容标签；`data/外号.json`：显示用的中文外号；`data/别名.json`：搜索用的外号；`data/对位笔记.json`：Terry 的对位笔记（这五个是手改的）
