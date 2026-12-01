@@ -277,7 +277,7 @@ function buildHtml(id) {
   const line = (label, body) => (body ? `<p><b>${label}</b>${esc(body)}</p>` : '');
   const later = b.later.map((slot, i) => (slot.length ? `第${i + 4}件 ${slot.join(' / ')}` : '')).filter(Boolean).join('；');
   const where = b.region === 'global' ? '全球' : '美服';
-  return `<div class="build"><div class="src">出装 · ${where}${state.builds.source.replace('U.GG ', '')}，不分对手` +
+  return `<div class="build"><div class="src">出装 · ${where}${state.builds.source.replace('U.GG ', '')} ${b.patch}，不分对手` +
     (b.core?.games ? ` · 核心三件 ${b.core.games.toLocaleString()} 局，胜率 ${b.core.wr}%` : '') + '</div>' +
     line('符文', b.runes && `${b.runes.primary}：${b.runes.perks.slice(0, 4).join('、')}　${b.runes.sub}：${b.runes.perks.slice(4).join('、')}`) +
     line('技能', b.skills && `${PRI(b.skills.priority)}　前三级 ${b.skills.first.join(' ')}`) +

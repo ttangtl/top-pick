@@ -131,7 +131,7 @@ if (buildSrc) {
   for (const [key, b] of Object.entries(buildSrc.builds)) {
     const id = idByKey[key]; if (!id) continue;
     buildsOut[id] = {
-      region: b.region, games: b.games,
+      region: b.region, games: b.games, patch: (b.patch || buildSrc.patch).replace(/_/g, '.'),
       runes: b.runes && { primary: nm(styles, b.runes.primary), sub: nm(styles, b.runes.sub), perks: b.runes.perks.map((r) => nm(runes, r)) },
       spells: b.spells?.ids.map((s) => nm(spells, s)),
       start: b.start?.ids.map((i) => nm(items, i)),
@@ -191,7 +191,7 @@ await writeFile(join(WEB, 'data', 'global.json'), JSON.stringify({
   source: `U.GG 全球黄金+，${ugg.patches.join(' + ').replace(/_/g, '.')}`, m: glob,
 }));
 await writeFile(join(WEB, 'data', 'builds.json'), JSON.stringify({
-  source: buildSrc ? `U.GG 上单黄金+ ${buildSrc.patch.replace(/_/g, '.')}` : '', fetched: buildSrc?.fetched || '', b: buildsOut,
+  source: buildSrc ? 'U.GG 上单黄金+' : '', fetched: buildSrc?.fetched || '', b: buildsOut,
 }));
 await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
   general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,

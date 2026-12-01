@@ -89,10 +89,11 @@ await pool(champions, 6, async (c) => {
 const latest = patches[patches.length - 1];
 const BUILD_REGIONS = { na: '1', global: '12' };
 const builds = {}; // builds[champKey] = { region, games, runes, spells, start, core, skills, later }
-await pool(champions, 6, async (c) => {
-  const ver = versions[latest]?.overview || '1.5.0';
-  const j = await getJson(`https://stats2.u.gg/lol/1.5/overview/${latest}/ranked_solo_5x5/${c.key}/${ver}.json`);
-  if (!j) return;
+// 新版本刚出那几天最新版本场次少：核心三件不到 100 局时，看上一个版本，哪个局数多用哪个
+const buildFor = async (c, patch) => {
+  const ver = versions[patch]?.overview || '1.5.0';
+  const j = await getJson(`https://stats2.u.gg/lol/1.5/overview/${patch}/ranked_solo_5x5/${c.key}/${ver}.json`);
+  if (!j) return null;
   const pickRegion = (code) => {
     const rows = RANKS.map((rk) => j?.[code]?.[rk]?.[TOP]?.[0]).filter(Array.isArray);
     if (!rows.length) return null;
@@ -117,9 +118,19 @@ await pool(champions, 6, async (c) => {
   };
   const na = pickRegion(BUILD_REGIONS.na);
   const b = na && (na.core?.games || 0) >= 100 ? { region: 'na', ...na } : (() => { const g = pickRegion(BUILD_REGIONS.global); return g && { region: 'global', ...g }; })();
+  return b && { patch, ...b };
+};
+const coreGames = (b) => b?.core?.games || 0;
+await pool(champions, 6, async (c) => {
+  let b = await buildFor(c, latest);
+  if (coreGames(b) < 100 && patches.length > 1) {
+    const prev = await buildFor(c, patches[patches.length - 2]);
+    if (coreGames(prev) > coreGames(b)) b = prev;
+  }
   if (b) builds[c.key] = b;
 });
-console.log(`U.GG builds ${latest}: ${Object.keys(builds).length} champions (${Object.values(builds).filter((b) => b.region === 'global').length} 用全球)`);
+const fromPrev = Object.values(builds).filter((b) => b.patch !== latest).length;
+console.log(`U.GG builds ${latest}: ${Object.keys(builds).length} champions (${Object.values(builds).filter((b) => b.region === 'global').length} 用全球，${fromPrev} 用上一个版本)`);
 
 // 装备、符文、召唤师技能的中文名（Data Dragon）
 const DD = `https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/zh_CN`;
@@ -134,15 +145,24 @@ const names = {
 };
 
 // ---------- 腾讯 101（国服） ----------
-const cnVersion = ddVersion.split('.').slice(0, 2).join('.');
 const ODP = 'https://mlol.qt.qq.com/go/battle_info/odp_proxy';
 const firstField = (j) => { const fv = j?.data?._fieldValues; const v = fv && Object.values(fv)[0]; return v ? JSON.parse(v) : null; };
-
-const tl = firstField(await getJson(`${ODP}/lol_101strategy?itier=24&version_id=${cnVersion}&lane=TOP&sort_metric=1&sort_order=2`));
-const cnTop = (tl?.datadetails || '').split('#').filter(Boolean).map((r) => {
-  const f = r.split('_');
-  return { key: Number(f[1]), tier: f[2], wr: Number(f[4]), pick: Number(f[5]), ban: Number(f[6]) };
-});
+const topList = async (v) => {
+  const tl = firstField(await getJson(`${ODP}/lol_101strategy?itier=24&version_id=${v}&lane=TOP&sort_metric=1&sort_order=2`));
+  return (tl?.datadetails || '').split('#').filter(Boolean).map((r) => {
+    const f = r.split('_');
+    return { key: Number(f[1]), tier: f[2], wr: Number(f[4]), pick: Number(f[5]), ban: Number(f[6]) };
+  });
+};
+// 新版本刚出那几天 101 还没数据（或者很少），先用上一个版本
+const [major, minor] = ddVersion.split('.').map(Number);
+let cnVersion = `${major}.${minor}`;
+let cnTop = await topList(cnVersion);
+if (cnTop.length < 30 && minor > 1) {
+  const prev = `${major}.${minor - 1}`;
+  const prevTop = await topList(prev);
+  if (prevTop.length > cnTop.length) { console.log(`101 ${cnVersion} 只有 ${cnTop.length} 个上单，改用 ${prev}`); cnVersion = prev; cnTop = prevTop; }
+}
 console.log(`101 ${cnVersion}: ${cnTop.length} champions on CN top list`);
 
 const cnMatchups = {}; // cnMatchups[champKey] = { bad: [[oppKey, wr, games]], good: [...] }
@@ -162,6 +182,13 @@ await pool(champions, 6, async (c) => {
   }
 });
 console.log(`101 matchups for ${Object.keys(cnMatchups).length} champions, AI notes for ${Object.keys(cnNotes).length}`);
+
+// 自动更新时没人看着：数据明显不全就报错退出，一个文件都不写（网站保持上一次的数据）
+const problems = [];
+for (const r of Object.keys(REGIONS)) if (Object.keys(ugg[r]).length < 150) problems.push(`U.GG ${r} 只有 ${Object.keys(ugg[r]).length} 个英雄有对位数据`);
+if (cnTop.length < 30) problems.push(`101 上单榜只有 ${cnTop.length} 个英雄`);
+if (Object.keys(builds).length < 150) problems.push(`出装只有 ${Object.keys(builds).length} 个英雄`);
+if (problems.length) { console.error(`数据不全，没写文件：\n  ${problems.join('\n  ')}`); process.exit(1); }
 
 await mkdir(RAW, { recursive: true });
 const stamp = new Date().toISOString().slice(0, 10);

@@ -1,0 +1,43 @@
+# 每周六自动更新数据：拉数据 → build → 有变化就提交到 main → 触发发布。
+# 用 Windows 跑，出新英雄要压缩头像时也能用 Windows 自带的编码器，不用人管。
+# 数据不全时 fetch-data.mjs 会报错退出、不写文件，网站保持上一次的数据（GitHub 会发邮件说这次失败了）。
+# 想马上更新：GitHub 仓库 Actions 页面选 Update data → Run workflow。
+name: Update data
+
+on:
+  schedule:
+    - cron: '0 2 * * 6' # 每周六 02:00 UTC（北京时间 10:00）；版本一般周三更新，留几天攒场次
+  workflow_dispatch:
+
+permissions:
+  contents: write # 提交新数据
+  actions: write  # 触发发布（用 GITHUB_TOKEN 推送不会自动触发别的 workflow）
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: 拉数据
+        run: node tools/fetch-data.mjs
+      - name: 生成网页数据
+        run: node tools/build.mjs
+      - name: 有变化就提交并发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -A
+          if (-not (git status --porcelain)) { Write-Host '数据没变化，不提交'; exit 0 }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898273+github-actions[bot]@users.noreply.github.com'
+          $patches = (Get-Content data/raw/ugg.json -Raw | ConvertFrom-Json).patches -join ' + '
+          git commit -m "自动更新数据（$($patches -replace '_', '.')，$(Get-Date -Format yyyy-MM-dd)）"
+          git push
+          gh workflow run deploy.yml --ref main
