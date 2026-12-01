@@ -153,6 +153,12 @@ details.sub > summary::before { content: '› '; }
 details.sub[open] > summary::before { content: '⌄ '; }
 details.sub p { padding-left: 12px; }
 details.sub b { color: var(--dim); margin-right: 6px; }
+/* 出装：点开一行时在笔记上面 */
+.build { margin-bottom: 6px; }
+.build .src { font-size: 11px; color: var(--dim); margin-top: 2px; }
+.build p { margin: 3px 0; }
+.build b { display: inline-block; min-width: 3.5em; color: var(--dim); font-weight: normal; }
+.build + .mynote, .build + .ai { border-top: 1px solid var(--line); padding-top: 6px; }
 details.others > summary { font-size: 14px; color: var(--accent); margin: 14px 0 6px; font-weight: 600; }
 
 .slots { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }

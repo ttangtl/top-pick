@@ -52,6 +52,7 @@ const state = {
   auto: { on: new Set(), notes: {} },
   slot: { side: 'ally', i: 0 }, // 阵容面板里正在填的格子
   notes: null,                  // 对位笔记，页面画好后再加载（约 1MB）
+  builds: null,                 // 出装，和笔记一起晚加载
   openEnemy: null,              // 详情里正在看的对面英雄
 };
 
@@ -268,7 +269,25 @@ function aiHtml(n, mine, enemy) {
     sec('团战', n.team ? `<p>${esc(n.team)}</p>` : '') + '</div>';
 }
 
-// 一行英雄；传了 enemy 且这对有笔记，就做成能点开的
+// 出装（U.GG 上单，不分对手）：点开一行时放在笔记上面
+const PRI = (p) => (p ? `主${p[0]} 副${p[1]}` : '');
+function buildHtml(id) {
+  const b = state.builds?.b?.[id];
+  if (!b) return '';
+  const line = (label, body) => (body ? `<p><b>${label}</b>${esc(body)}</p>` : '');
+  const later = b.later.map((slot, i) => (slot.length ? `第${i + 4}件 ${slot.join(' / ')}` : '')).filter(Boolean).join('；');
+  const where = b.region === 'global' ? '全球' : '美服';
+  return `<div class="build"><div class="src">出装 · ${where}${state.builds.source.replace('U.GG ', '')}，不分对手` +
+    (b.core?.games ? ` · 核心三件 ${b.core.games.toLocaleString()} 局，胜率 ${b.core.wr}%` : '') + '</div>' +
+    line('符文', b.runes && `${b.runes.primary}：${b.runes.perks.slice(0, 4).join('、')}　${b.runes.sub}：${b.runes.perks.slice(4).join('、')}`) +
+    line('技能', b.skills && `${PRI(b.skills.priority)}　前三级 ${b.skills.first.join(' ')}`) +
+    line('召唤师', b.spells?.join(' + ')) +
+    line('出门', b.start?.join(' + ')) +
+    line('核心', b.core?.items.join(' → ')) +
+    line('后面', later) + '</div>';
+}
+
+// 一行英雄；有出装或（传了 enemy 且）这对有笔记，就做成能点开的
 function rowHtml(r, enemy) {
   const b = r.wr != null ? band(r.wr) : null;
   // 信息标签：只标出来，不加分
@@ -281,8 +300,9 @@ function rowHtml(r, enemy) {
   const row = `<div class="row"><img src="${icon(r.id)}" alt=""><span class="nm">${nameOf(r.id)}${tierTag(r.tier)}${mark}${plus}</span>` +
     `<span class="wr ${b ? `c-${b.key}` : 'c-none'}">${r.wr != null ? fmt(r.wr) : '—'}</span>` +
     `<span class="g">${r.games != null && b ? `${r.games} 局 · ${b.label}` : ''}</span></div>`;
-  if (!mark) return row;
-  return `<details class="nrow"><summary>${row}</summary><div class="notes">${myNotesHtml(mine)}${ai ? aiHtml(ai, r.id, enemy) : ''}</div></details>`;
+  const build = buildHtml(r.id);
+  if (!mark && !build) return row;
+  return `<details class="nrow"><summary>${row}</summary><div class="notes">${build}${myNotesHtml(mine)}${ai ? aiHtml(ai, r.id, enemy) : ''}</div></details>`;
 }
 
 function compNote() {
@@ -315,6 +335,7 @@ function openEnemy(enemy, refresh = false) {
     (all.length ? all.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有。数据上占优势的英雄都已经在上面了。</div>') +
     (others.length ? `<details class="others"><summary>其他有笔记的对位（${others.length}）</summary>${others.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
     compNote() +
+    (state.builds ? '<div class="note">点任意一行看出装（符文、加点、核心装备，不分对手）。</div>' : '') +
     (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。</div>` : '') +
     `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。少于 ${MIN_GAMES} 局的对位不算；其余按 ${K} 局的权重往全球胜率拉，场次少的不会因为偶然结果排到前面，主要看全球数据。</div>`;
   if (!$('#sheet').open) $('#sheet').showModal();
@@ -323,7 +344,10 @@ function openEnemy(enemy, refresh = false) {
 
 // 笔记晚到：正在看详情的话，原地刷新（已展开的会收起，所以只在没展开时刷新）
 async function loadNotes() {
-  try { state.notes = await getJson('data/notes.json'); } catch { return; }
+  const [notes, builds] = await Promise.all([getJson('data/notes.json').catch(() => null), getJson('data/builds.json').catch(() => null)]);
+  if (builds && Object.keys(builds.b).length) state.builds = builds;
+  if (notes) state.notes = notes;
+  if (!notes && !builds) return;
   if ($('#sheet').open && state.openEnemy && !$('#sheetBody details[open]')) openEnemy(state.openEnemy, true);
 }
 

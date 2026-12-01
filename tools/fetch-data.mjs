@@ -1,6 +1,7 @@
 // 拉取对位原始数据，汇总成小文件存到 data/raw/。每个版本跑一次：node tools/fetch-data.mjs
 // 来源和坑见 docs/数据来源.md。
 //   - U.GG 静态对位文件：美服(1)、韩服(3)、全球(12)，黄金(5) + 铂金及以上(10) = 黄金+，上单(4)，合并最近两个版本
+//   - U.GG 出装文件：美服黄金+ 上单（场次太少的英雄用全球），只用最新版本
 //   - 腾讯 101：国服黄金+(itier=24) 上单榜 + 每个英雄最好/最差各 5 个对位（连同腾讯 AI 写的对位打法）
 //   - Data Dragon：英雄列表和头像版本；腾讯英雄列表：中文名和搜索关键词
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -80,6 +81,58 @@ await pool(champions, 6, async (c) => {
   if (++done % 20 === 0) console.log(`  U.GG ${done}/${champions.length}`);
 });
 
+// ---------- U.GG 出装（上单，只用最新版本） ----------
+// overview 文件：[地区][段位][分路] = [[符文, 召唤师技能, 出门装, 核心三件, 加点, 第4/5/6件备选, [胜场, 场次], ...], 时间戳]
+//   符文 [场次, 胜场, 主系, 副系, [6 颗]]；召唤师技能/出门装/核心 [场次, 胜场, [ID...]]；加点 [场次, 胜场, [每级加哪个], "WEQ"]
+//   第4/5/6件 [[装备, 胜场, 场次], ...]
+// 黄金+ = 黄金(5)、铂金+(10) 两份里每一项取场次多的那份；美服核心三件不到 100 局的英雄整套用全球
+const latest = patches[patches.length - 1];
+const BUILD_REGIONS = { na: '1', global: '12' };
+const builds = {}; // builds[champKey] = { region, games, runes, spells, start, core, skills, later }
+await pool(champions, 6, async (c) => {
+  const ver = versions[latest]?.overview || '1.5.0';
+  const j = await getJson(`https://stats2.u.gg/lol/1.5/overview/${latest}/ranked_solo_5x5/${c.key}/${ver}.json`);
+  if (!j) return;
+  const pickRegion = (code) => {
+    const rows = RANKS.map((rk) => j?.[code]?.[rk]?.[TOP]?.[0]).filter(Array.isArray);
+    if (!rows.length) return null;
+    const games = rows.reduce((s, r) => s + (r[6]?.[1] || 0), 0);
+    const best = (i) => rows.map((r) => r[i]).filter((x) => x && x[0] > 0).sort((a, b) => b[0] - a[0])[0] || null;
+    const runes = best(0), spells = best(1), start = best(2), core = best(3), skills = best(4);
+    // 第4/5/6件：两个段位按装备合并场次，每格留前 3
+    const later = [0, 1, 2].map((slot) => {
+      const agg = {};
+      for (const r of rows) for (const [item, w, g] of r[5]?.[slot] || []) { const a = (agg[item] ||= [0, 0]); a[0] += w; a[1] += g; }
+      return Object.entries(agg).sort((a, b) => b[1][1] - a[1][1]).slice(0, 3).map(([item, [w, g]]) => [Number(item), w, g]);
+    });
+    return {
+      games,
+      runes: runes && { games: runes[0], wins: runes[1], primary: runes[2], sub: runes[3], perks: runes[4] },
+      spells: spells && { games: spells[0], wins: spells[1], ids: spells[2] },
+      start: start && { games: start[0], wins: start[1], ids: start[2] },
+      core: core && { games: core[0], wins: core[1], ids: core[2] },
+      skills: skills && { games: skills[0], wins: skills[1], order: skills[2], priority: skills[3] },
+      later,
+    };
+  };
+  const na = pickRegion(BUILD_REGIONS.na);
+  const b = na && (na.core?.games || 0) >= 100 ? { region: 'na', ...na } : (() => { const g = pickRegion(BUILD_REGIONS.global); return g && { region: 'global', ...g }; })();
+  if (b) builds[c.key] = b;
+});
+console.log(`U.GG builds ${latest}: ${Object.keys(builds).length} champions (${Object.values(builds).filter((b) => b.region === 'global').length} 用全球)`);
+
+// 装备、符文、召唤师技能的中文名（Data Dragon）
+const DD = `https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/zh_CN`;
+const ddItems = (await getJson(`${DD}/item.json`)).data;
+const ddRunes = await getJson(`${DD}/runesReforged.json`);
+const ddSpells = (await getJson(`${DD}/summoner.json`)).data;
+const names = {
+  items: Object.fromEntries(Object.entries(ddItems).map(([id, it]) => [id, it.name])),
+  styles: Object.fromEntries(ddRunes.map((s) => [s.id, s.name])),
+  runes: Object.fromEntries(ddRunes.flatMap((s) => s.slots.flatMap((sl) => sl.runes.map((r) => [r.id, r.name])))),
+  spells: Object.fromEntries(Object.values(ddSpells).map((s) => [s.key, s.name])),
+};
+
 // ---------- 腾讯 101（国服） ----------
 const cnVersion = ddVersion.split('.').slice(0, 2).join('.');
 const ODP = 'https://mlol.qt.qq.com/go/battle_info/odp_proxy';
@@ -116,4 +169,5 @@ await writeFile(join(RAW, 'champions.json'), JSON.stringify({ ddVersion, fetched
 await writeFile(join(RAW, 'ugg.json'), JSON.stringify({ fetched: stamp, ...ugg }));
 await writeFile(join(RAW, 'cn101.json'), JSON.stringify({ fetched: stamp, version: cnVersion, itier: 24, top: cnTop, matchups: cnMatchups }));
 await writeFile(join(RAW, 'cn101_notes.json'), JSON.stringify({ fetched: stamp, version: cnVersion, itier: 24, notes: cnNotes }));
-console.log('wrote data/raw/{champions,ugg,cn101,cn101_notes}.json');
+await writeFile(join(RAW, 'builds.json'), JSON.stringify({ fetched: stamp, patch: latest, builds, names }));
+console.log('wrote data/raw/{champions,ugg,cn101,cn101_notes,builds}.json');

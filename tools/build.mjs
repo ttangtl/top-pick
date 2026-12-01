@@ -4,6 +4,7 @@
 //   web/data/na.json         美服：上单出场顺序 + 对位表
 //   web/data/cn.json         国服：上单出场顺序 + 对位表（韩服打底，101 的两头各 5 个覆盖）
 //   web/data/global.json     全球对位表（网页里当收缩目标：场次少的对位往全球胜率拉）
+//   web/data/builds.json     出装：每个英雄上单的符文、召唤师技能、出门装、加点、核心装备（不分对手，网页打开后再加载）
 //   web/data/notes.json      对位笔记：Terry 自己的 + 101 腾讯 AI 写的对位打法（网页打开后再加载）
 //   web/icons/*.jpg          英雄头像（原图在 data/raw/icons/，没有才下载；压成 JPEG）
 //   web/sw.js                离线缓存（文件清单每次重新生成）
@@ -118,6 +119,29 @@ const cnOrder = [...cnTop, ...Object.keys(krGames).filter((c) => !cnTop.includes
 if (!ugg.global) console.warn('data/raw/ugg.json 里没有全球数据，先跑 node tools/fetch-data.mjs；这次收缩目标退回 50%');
 const glob = ugg.global ? matrixFromUgg('global') : {};
 
+// ---------- 出装（U.GG 上单，不分对手） ----------
+// 把 ID 换成中文名，网页直接显示。每个英雄：符文、召唤师技能、出门装、加点、核心三件、第 4/5/6 件常见选择
+let buildSrc = null;
+try { buildSrc = await readJson('data/raw/builds.json'); } catch { console.warn('没有 data/raw/builds.json，先跑 node tools/fetch-data.mjs；这次不带出装'); }
+const buildsOut = {};
+if (buildSrc) {
+  const { items, styles, runes, spells } = buildSrc.names;
+  const nm = (dict, id) => dict[id] || String(id);
+  const pct = (w, g) => (g ? Math.round((1000 * w) / g) / 10 : null);
+  for (const [key, b] of Object.entries(buildSrc.builds)) {
+    const id = idByKey[key]; if (!id) continue;
+    buildsOut[id] = {
+      region: b.region, games: b.games,
+      runes: b.runes && { primary: nm(styles, b.runes.primary), sub: nm(styles, b.runes.sub), perks: b.runes.perks.map((r) => nm(runes, r)) },
+      spells: b.spells?.ids.map((s) => nm(spells, s)),
+      start: b.start?.ids.map((i) => nm(items, i)),
+      core: b.core && { items: b.core.ids.map((i) => nm(items, i)), games: b.core.games, wr: pct(b.core.wins, b.core.games) },
+      skills: b.skills && { first: b.skills.order.slice(0, 3), priority: b.skills.priority },
+      later: b.later.map((slot) => slot.map(([i]) => nm(items, i))),
+    };
+  }
+}
+
 // ---------- 对位笔记 ----------
 // Terry 自己的（data/对位笔记.json，他口头说、用 tools/note.mjs 加）+ 101 腾讯 AI 写的对位打法（data/raw/cn101_notes.json）
 // 101 的文字用 # 分段，分等级打法写成「1_……」「3-4_……」，技能应对写成「Q_……」，这里拆好给网页
@@ -165,6 +189,9 @@ await writeFile(join(WEB, 'data', 'cn.json'), JSON.stringify({
 }));
 await writeFile(join(WEB, 'data', 'global.json'), JSON.stringify({
   source: `U.GG 全球黄金+，${ugg.patches.join(' + ').replace(/_/g, '.')}`, m: glob,
+}));
+await writeFile(join(WEB, 'data', 'builds.json'), JSON.stringify({
+  source: buildSrc ? `U.GG 上单黄金+ ${buildSrc.patch.replace(/_/g, '.')}` : '', fetched: buildSrc?.fetched || '', b: buildsOut,
 }));
 await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
   general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,
@@ -222,7 +249,7 @@ foreach ($id in $env:ICON_IDS.Split(',')) {
 
 // 离线缓存：把所有文件列进 sw.js，内容一变缓存名就变
 const files = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png',
-  'data/champions.json', 'data/pool.json', 'data/na.json', 'data/cn.json', 'data/global.json', 'data/notes.json',
+  'data/champions.json', 'data/pool.json', 'data/na.json', 'data/cn.json', 'data/global.json', 'data/builds.json', 'data/notes.json',
   ...(await readdir(join(WEB, 'icons'))).map((f) => `icons/${f}`)];
 const hash = createHash('sha1');
 for (const f of files) { if (f === './') continue; try { hash.update(await readFile(join(WEB, f))); } catch {} }
@@ -232,6 +259,7 @@ await writeFile(join(WEB, 'sw.js'), template.replace('__VERSION__', version).rep
 
 console.log(`美服：${naOrder.length} 个英雄有上单数据；国服：101 上单榜 ${cnTop.length} 个，覆盖 ${overrides} 个对位`);
 console.log(`对位笔记：Terry 的 ${myCount} 条，101 AI 打法 ${aiCount} 对`);
+console.log(`出装：${Object.keys(buildsOut).length} 个英雄（${Object.values(buildsOut).filter((b) => b.region === 'global').length} 个美服场次太少，用全球）`);
 let iconBytes = 0;
 for (const f of keepIcons) iconBytes += (await stat(join(WEB, 'icons', f)).catch(() => ({ size: 0 }))).size;
 console.log(`头像：新下载 ${downloaded} 个，新压缩 ${toEncode.length} 个，web/icons/ 共 ${Math.round(iconBytes / 1024)}KB`);
