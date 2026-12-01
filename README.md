@@ -32,7 +32,7 @@
 
 ## 每个版本更新数据
 
-自动：GitHub Actions 每周六北京时间 10:00 跑一次（[.github/workflows/update-data.yml](.github/workflows/update-data.yml)），拉数据、build、有变化就提交到 main 并发布，不用管。新版本刚出几天时，101 和出装场次不够的会先用上一个版本。数据明显不全（接口挂了、改格式）时不写文件、这次不更新，GitHub 会发邮件说失败了，再来找 Claude 看。想马上更新：仓库的 Actions 页面选 Update data → Run workflow。
+自动：GitHub Actions 每天北京时间 10:00 跑一次（[.github/workflows/update-data.yml](.github/workflows/update-data.yml)），拉数据、build、有变化就提交到 main 并发布，不用管。新版本刚出几天时，101 和出装场次不够的会先用上一个版本。数据明显不全（接口挂了、改格式）时不写文件、这次不更新，GitHub 会发邮件说失败了，再来找 Claude 看。想马上更新：仓库的 Actions 页面选 Update data → Run workflow。
 
 自动更新会往 main 提交，本地改东西前先 `git pull`。
 
