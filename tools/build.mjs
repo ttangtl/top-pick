@@ -3,6 +3,7 @@
 //   web/data/pool.json       档位（来自 data/英雄池.json）
 //   web/data/na.json         美服：上单出场顺序 + 对位表
 //   web/data/cn.json         国服：上单出场顺序 + 对位表（韩服打底，101 的两头各 5 个覆盖）
+//   web/data/global.json     全球对位表（网页里当收缩目标：场次少的对位往全球胜率拉）
 //   web/data/notes.json      对位笔记：Terry 自己的 + 101 腾讯 AI 写的对位打法（网页打开后再加载）
 //   web/icons/*.jpg          英雄头像（原图在 data/raw/icons/，没有才下载；压成 JPEG）
 //   web/sw.js                离线缓存（文件清单每次重新生成）
@@ -112,6 +113,11 @@ const cnTop = cn101.top.map((t) => idByKey[t.key]).filter(Boolean);
 const krGames = gamesByChampion(cn);
 const cnOrder = [...cnTop, ...Object.keys(krGames).filter((c) => !cnTop.includes(c)).sort((x, y) => krGames[y] - krGames[x])];
 
+// ---------- 全球：两个服的收缩目标 ----------
+// 场次少的对位往全球胜率拉（网页里 app.js 的 prior），两个服共用一份
+if (!ugg.global) console.warn('data/raw/ugg.json 里没有全球数据，先跑 node tools/fetch-data.mjs；这次收缩目标退回 50%');
+const glob = ugg.global ? matrixFromUgg('global') : {};
+
 // ---------- 对位笔记 ----------
 // Terry 自己的（data/对位笔记.json，他口头说、用 tools/note.mjs 加）+ 101 腾讯 AI 写的对位打法（data/raw/cn101_notes.json）
 // 101 的文字用 # 分段，分等级打法写成「1_……」「3-4_……」，技能应对写成「Q_……」，这里拆好给网页
@@ -156,6 +162,9 @@ await writeFile(join(WEB, 'data', 'na.json'), JSON.stringify({
 await writeFile(join(WEB, 'data', 'cn.json'), JSON.stringify({
   label: '国服', source: `101 国服黄金+ ${cn101.version}（两头）+ U.GG 韩服黄金+ ${ugg.patches.join(' + ').replace(/_/g, '.')}（其余）`, fetched: cn101.fetched,
   order: cnOrder, cnListed: cnTop.length, games: krGames, m: cn,
+}));
+await writeFile(join(WEB, 'data', 'global.json'), JSON.stringify({
+  source: `U.GG 全球黄金+，${ugg.patches.join(' + ').replace(/_/g, '.')}`, m: glob,
 }));
 await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
   general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,
@@ -213,7 +222,7 @@ foreach ($id in $env:ICON_IDS.Split(',')) {
 
 // 离线缓存：把所有文件列进 sw.js，内容一变缓存名就变
 const files = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png',
-  'data/champions.json', 'data/pool.json', 'data/na.json', 'data/cn.json', 'data/notes.json',
+  'data/champions.json', 'data/pool.json', 'data/na.json', 'data/cn.json', 'data/global.json', 'data/notes.json',
   ...(await readdir(join(WEB, 'icons'))).map((f) => `icons/${f}`)];
 const hash = createHash('sha1');
 for (const f of files) { if (f === './') continue; try { hash.update(await readFile(join(WEB, f))); } catch {} }

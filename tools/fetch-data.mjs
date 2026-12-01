@@ -1,6 +1,6 @@
 // 拉取对位原始数据，汇总成小文件存到 data/raw/。每个版本跑一次：node tools/fetch-data.mjs
 // 来源和坑见 docs/数据来源.md。
-//   - U.GG 静态对位文件：美服(1)、韩服(3)，黄金(5) + 铂金及以上(10) = 黄金+，上单(4)，合并最近两个版本
+//   - U.GG 静态对位文件：美服(1)、韩服(3)、全球(12)，黄金(5) + 铂金及以上(10) = 黄金+，上单(4)，合并最近两个版本
 //   - 腾讯 101：国服黄金+(itier=24) 上单榜 + 每个英雄最好/最差各 5 个对位（连同腾讯 AI 写的对位打法）
 //   - Data Dragon：英雄列表和头像版本；腾讯英雄列表：中文名和搜索关键词
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -54,10 +54,11 @@ const patches = Object.keys(versions)
   .slice(-2);
 console.log(`U.GG patches: ${patches.join(', ')}`);
 
-const REGIONS = { na: '1', kr: '3' };
+// global = 全球合计，网页里拿它当收缩目标（场次少的对位往全球胜率拉，而不是往 50% 拉）
+const REGIONS = { na: '1', kr: '3', global: '12' };
 const RANKS = ['5', '10'];
 const TOP = '4';
-const ugg = { patches, na: {}, kr: {} }; // ugg[region][champKey][oppKey] = [oppWins, games]
+const ugg = { patches, na: {}, kr: {}, global: {} }; // ugg[region][champKey][oppKey] = [oppWins, games]
 let done = 0;
 await pool(champions, 6, async (c) => {
   for (const p of patches) {

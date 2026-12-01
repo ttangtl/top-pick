@@ -5,10 +5,13 @@
 //   先选：奥恩 → 厄加特 → 4、5 档里按「对常见上单的平均胜率」排（版本强度和被克风险都在里面）；
 //         开了阵容开关时先比合不合阵容，一样合的奥恩、厄加特优先（见 blindList）
 
-// 胜率收缩：按 500 局的权重往 50% 拉。场次少的对位、冷门英雄的专精玩家（彗、龙王上单这种整体胜率虚高的）
-// 都不会被偶然结果顶到最前面；几千局的真实克制基本不受影响。2026-11-26 对照几组已知克制关系定的。
+// 胜率收缩：按 500 局的权重往这个对位的全球胜率拉（U.GG 全球黄金+，data/global.json）。
+// 场次少的对位、冷门英雄的专精玩家（彗、龙王上单这种整体胜率虚高的）都不会被偶然结果顶到最前面，
+// 而且拉向的是全球数据说的真实克制关系，不是一律拉到 50%；本服几千局的对位基本只看本服（国服、美服打法不同的会保留）。
+// 全球那一份自己也按 500 局往 50% 拉，全球都没几局的对位就退回 50%。
+// 2026-11-26 对照几组已知克制关系定 K = 500；2026-11-30 收缩目标从 50% 改成全球胜率。
 const K = 500;
-const PRIOR = 0.5;
+const PRIOR = 0.5;      // 全球也没数据时的收缩目标
 const MIN_GAMES = 100;  // 少于这个场次的对位当没有数据
 const BANDS = [         // 收缩后的胜率 → 对位档
   { min: 54, key: 'hard', label: '硬克' },
@@ -43,7 +46,7 @@ const TOGGLES = [
 
 const $ = (s) => document.querySelector(s);
 const state = {
-  server: null, champs: {}, list: [], pool: null, data: {}, base: {},
+  server: null, champs: {}, list: [], pool: null, data: {}, base: {}, global: {},
   comp: { ally: [null, null, null, null], enemy: [null, null, null, null, null] },
   override: {},                 // 手动点过的开关：key → true/false
   auto: { on: new Set(), notes: {} },
@@ -66,7 +69,13 @@ async function getJson(path) {
 }
 
 // ---------- 对位计算 ----------
-const shrink = (w, g) => ((w + K * PRIOR) / (g + K)) * 100;
+const shrink = (w, g, prior = PRIOR) => ((w + K * prior) / (g + K)) * 100;
+
+// A 打 B 的全球胜率（0～1，同样收缩过），当本服数据的收缩目标
+function priorOf(a, b) {
+  const e = state.global?.[a]?.[b];
+  return e ? shrink(e[0], e[1]) / 100 : PRIOR;
+}
 
 // 每个英雄上单的整体胜率（同样收缩），先选时碰到没数据的对位用它代替
 function computeBase(d) {
@@ -82,7 +91,7 @@ function computeBase(d) {
 function wrOf(a, b) {
   const e = state.data[state.server].m[a]?.[b];
   if (!e || e[1] < MIN_GAMES) return null;
-  return { wr: shrink(e[0], e[1]), games: e[1] };
+  return { wr: shrink(e[0], e[1], priorOf(a, b)), games: e[1] };
 }
 
 // ---------- 阵容 ----------
@@ -307,7 +316,7 @@ function openEnemy(enemy, refresh = false) {
     (others.length ? `<details class="others"><summary>其他有笔记的对位（${others.length}）</summary>${others.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
     compNote() +
     (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。</div>` : '') +
-    `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。少于 ${MIN_GAMES} 局的对位不算；其余按 ${K} 局的权重往 50% 拉，场次少的不会因为偶然结果排到前面。</div>`;
+    `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。少于 ${MIN_GAMES} 局的对位不算；其余按 ${K} 局的权重往全球胜率拉，场次少的不会因为偶然结果排到前面，主要看全球数据。</div>`;
   if (!$('#sheet').open) $('#sheet').showModal();
   if (!refresh) $('#sheet .sheet').scrollTop = 0;
 }
@@ -418,7 +427,11 @@ async function keepAwake() {
 
 // ---------- 启动 ----------
 async function main() {
-  const [champs, pool] = await Promise.all([getJson('data/champions.json'), getJson('data/pool.json')]);
+  const [champs, pool, global] = await Promise.all([
+    getJson('data/champions.json'), getJson('data/pool.json'),
+    getJson('data/global.json').catch(() => ({ m: {} })), // 拿不到就退回往 50% 拉
+  ]);
+  state.global = global.m;
   for (const c of champs) state.champs[c.id] = c;
   state.list = champs.map((c) => c.id);
   state.pool = pool;
