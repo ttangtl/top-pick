@@ -99,7 +99,7 @@ const buildFor = async (c, patch) => {
     if (!rows.length) return null;
     const games = rows.reduce((s, r) => s + (r[6]?.[1] || 0), 0);
     const best = (i) => rows.map((r) => r[i]).filter((x) => x && x[0] > 0).sort((a, b) => b[0] - a[0])[0] || null;
-    const runes = best(0), spells = best(1), start = best(2), core = best(3), skills = best(4);
+    const runes = best(0), spells = best(1), start = best(2), core = best(3), skills = best(4), shards = best(8);
     // 第4/5/6件：两个段位按装备合并场次，每格留前 3
     const later = [0, 1, 2].map((slot) => {
       const agg = {};
@@ -113,6 +113,7 @@ const buildFor = async (c, patch) => {
       start: start && { games: start[0], wins: start[1], ids: start[2] },
       core: core && { games: core[0], wins: core[1], ids: core[2] },
       skills: skills && { games: skills[0], wins: skills[1], order: skills[2], priority: skills[3] },
+      shards: shards && { games: shards[0], wins: shards[1], ids: shards[2].map(Number) }, // 进攻、灵活、防御三行
       later,
     };
   };
@@ -142,7 +143,13 @@ const names = {
   styles: Object.fromEntries(ddRunes.map((s) => [s.id, s.name])),
   runes: Object.fromEntries(ddRunes.flatMap((s) => s.slots.flatMap((sl) => sl.runes.map((r) => [r.id, r.name])))),
   spells: Object.fromEntries(Object.values(ddSpells).map((s) => [s.key, s.name])),
+  shards: {},
 };
+// 符文碎片（5001 成长生命值这类）Data Dragon 里没有，用 CommunityDragon（游戏客户端自带的数据）。拿不到就不显示碎片，不影响别的
+try {
+  const perks = await getJson('https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/zh_cn/v1/perks.json');
+  for (const p of perks || []) if (p.id >= 5000 && p.id < 5100) names.shards[p.id] = p.name;
+} catch (e) { console.warn(`符文碎片名字没拿到：${e.message}`); }
 
 // ---------- 腾讯 101（国服） ----------
 const ODP = 'https://mlol.qt.qq.com/go/battle_info/odp_proxy';

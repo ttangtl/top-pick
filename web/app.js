@@ -280,6 +280,7 @@ function buildHtml(id) {
   return `<div class="build"><div class="src">出装 · ${where}${state.builds.source.replace('U.GG ', '')} ${b.patch}，不分对手` +
     (b.core?.games ? ` · 核心三件 ${b.core.games.toLocaleString()} 局，胜率 ${b.core.wr}%` : '') + '</div>' +
     line('符文', b.runes && `${b.runes.primary}：${b.runes.perks.slice(0, 4).join('、')}　${b.runes.sub}：${b.runes.perks.slice(4).join('、')}`) +
+    line('碎片', b.shards?.join(' / ')) +
     line('技能', b.skills && `${PRI(b.skills.priority)}　前三级 ${b.skills.first.join(' ')}`) +
     line('召唤师', b.spells?.join(' + ')) +
     line('出门', b.start?.join(' + ')) +

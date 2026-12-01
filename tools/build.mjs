@@ -125,7 +125,7 @@ let buildSrc = null;
 try { buildSrc = await readJson('data/raw/builds.json'); } catch { console.warn('没有 data/raw/builds.json，先跑 node tools/fetch-data.mjs；这次不带出装'); }
 const buildsOut = {};
 if (buildSrc) {
-  const { items, styles, runes, spells } = buildSrc.names;
+  const { items, styles, runes, spells, shards = {} } = buildSrc.names;
   const nm = (dict, id) => dict[id] || String(id);
   const pct = (w, g) => (g ? Math.round((1000 * w) / g) / 10 : null);
   for (const [key, b] of Object.entries(buildSrc.builds)) {
@@ -137,6 +137,8 @@ if (buildSrc) {
       start: b.start?.ids.map((i) => nm(items, i)),
       core: b.core && { items: b.core.ids.map((i) => nm(items, i)), games: b.core.games, wr: pct(b.core.wins, b.core.games) },
       skills: b.skills && { first: b.skills.order.slice(0, 3), priority: b.skills.priority },
+      // 碎片：名字全有才给，免得显示一串数字
+      shards: b.shards?.ids.every((s) => shards[s]) ? b.shards.ids.map((s) => shards[s]) : undefined,
       later: b.later.map((slot) => slot.map(([i]) => nm(items, i))),
     };
   }
