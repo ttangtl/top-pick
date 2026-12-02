@@ -2,11 +2,15 @@
 # 用 Windows 跑，出新英雄要压缩头像时也能用 Windows 自带的编码器，不用人管。
 # 数据不全时 fetch-data.mjs 会报错退出、不写文件，网站保持上一次的数据（GitHub 会发邮件说这次失败了）。
 # 想马上更新：GitHub 仓库 Actions 页面选 Update data → Run workflow。
+# 一天两次定时（10:00 为主、22:00 备用），备用那次发现今天已经拉过就什么都不做。
 name: Update data
 
 on:
   schedule:
     - cron: '0 2 * * *' # 每天 02:00 UTC（北京时间 10:00）。2026-12-01 Terry 定每天跑（原来每周六）
+    # 备用：14:00 UTC（北京时间 22:00）。GitHub 定时任务不保证触发（2026-12-02 的 10:00 就没跑），
+    # 今天（UTC）已经拉过数据就跳过，所以正常情况下一天只提交一次。
+    - cron: '0 14 * * *'
   workflow_dispatch:
 
 permissions:
@@ -22,14 +26,27 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: 今天拉过就跳过（只管定时触发，手动 Run workflow 照跑）
+        id: check
+        run: |
+          $fetched = (Get-Content data/raw/ugg.json -Raw | ConvertFrom-Json).fetched
+          $today = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+          if ('${{ github.event_name }}' -eq 'schedule' -and $fetched -eq $today) {
+            Write-Host "今天（$today UTC）已经拉过数据，跳过"
+            "skip=true" >> $env:GITHUB_OUTPUT
+          }
       - uses: actions/setup-node@v7
+        if: steps.check.outputs.skip != 'true'
         with:
           node-version: 24
       - name: 拉数据
+        if: steps.check.outputs.skip != 'true'
         run: node tools/fetch-data.mjs
       - name: 生成网页数据
+        if: steps.check.outputs.skip != 'true'
         run: node tools/build.mjs
       - name: 有变化就提交并发布
+        if: steps.check.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
