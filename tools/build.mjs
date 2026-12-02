@@ -4,7 +4,7 @@
 //   web/data/na.json         美服：上单出场顺序 + 对位表
 //   web/data/cn.json         国服：上单出场顺序 + 对位表（韩服打底，101 的两头各 5 个覆盖）
 //   web/data/global.json     全球对位表（网页里当收缩目标：场次少的对位往全球胜率拉）
-//   web/data/builds.json     出装：每个英雄上单的符文、召唤师技能、出门装、加点、核心装备（不分对手，网页打开后再加载）
+//   web/data/builds.json     出装：每个英雄上单的通用出装（符文、召唤师技能、出门装、加点、核心装备）+ 打各个对手时和通用不一样的地方（网页打开后再加载）
 //   web/data/notes.json      对位笔记：Terry 自己的 + 101 腾讯 AI 写的对位打法（网页打开后再加载）
 //   web/icons/*.jpg          英雄头像（原图在 data/raw/icons/，没有才下载；压成 JPEG）
 //   web/sw.js                离线缓存（文件清单每次重新生成）
@@ -119,28 +119,87 @@ const cnOrder = [...cnTop, ...Object.keys(krGames).filter((c) => !cnTop.includes
 if (!ugg.global) console.warn('data/raw/ugg.json 里没有全球数据，先跑 node tools/fetch-data.mjs；这次收缩目标退回 50%');
 const glob = ugg.global ? matrixFromUgg('global') : {};
 
-// ---------- 出装（U.GG 上单，不分对手） ----------
+// ---------- 出装（U.GG 上单：通用 + 按对手） ----------
 // 把 ID 换成中文名，网页直接显示。每个英雄：符文、召唤师技能、出门装、加点、核心三件、第 4/5/6 件常见选择
 let buildSrc = null;
 try { buildSrc = await readJson('data/raw/builds.json'); } catch { console.warn('没有 data/raw/builds.json，先跑 node tools/fetch-data.mjs；这次不带出装'); }
 const buildsOut = {};
+const mBuildsOut = {}; // mBuildsOut[我][对手] = { g: 核心局数, patch, 和通用不一样的字段…, d: '明显不同的字段' }
+let mPairs = 0, mChanged = 0;
 if (buildSrc) {
   const { items, styles, runes, spells, shards = {} } = buildSrc.names;
   const nm = (dict, id) => dict[id] || String(id);
-  const pct = (w, g) => (g ? Math.round((1000 * w) / g) / 10 : null);
+  const patchOf = (p) => (p || buildSrc.patch).replace(/_/g, '.');
+  // 核心三件不给胜率：能做出三件装的局本来就打得久、没被打崩，胜率普遍 54% 上下，看了会误会。改给「占这个英雄多少局」：
+  // 占比低（奥恩只有 3%）说明大家出法很散，这一套只是最常见的一种
+  const toWeb = (b) => ({
+    runes: b.runes && { primary: nm(styles, b.runes.primary), sub: nm(styles, b.runes.sub), perks: b.runes.perks.map((r) => nm(runes, r)) },
+    spells: b.spells?.ids.map((s) => nm(spells, s)),
+    start: b.start?.ids.map((i) => nm(items, i)),
+    core: b.core && { items: b.core.ids.map((i) => nm(items, i)), games: b.core.games, share: b.games ? Math.round((1000 * b.core.games) / b.games) / 10 : null },
+    skills: b.skills && { first: b.skills.order.slice(0, 3), priority: b.skills.priority },
+    // 碎片：名字全有才给，免得显示一串数字
+    shards: b.shards?.ids.every((s) => shards[s]) ? b.shards.ids.map((s) => shards[s]) : undefined,
+    later: b.later.map((slot) => slot.map(([i]) => nm(items, i))),
+  });
   for (const [key, b] of Object.entries(buildSrc.builds)) {
     const id = idByKey[key]; if (!id) continue;
-    buildsOut[id] = {
-      region: b.region, games: b.games, patch: (b.patch || buildSrc.patch).replace(/_/g, '.'),
-      runes: b.runes && { primary: nm(styles, b.runes.primary), sub: nm(styles, b.runes.sub), perks: b.runes.perks.map((r) => nm(runes, r)) },
-      spells: b.spells?.ids.map((s) => nm(spells, s)),
-      start: b.start?.ids.map((i) => nm(items, i)),
-      core: b.core && { items: b.core.ids.map((i) => nm(items, i)), games: b.core.games, wr: pct(b.core.wins, b.core.games) },
-      skills: b.skills && { first: b.skills.order.slice(0, 3), priority: b.skills.priority },
-      // 碎片：名字全有才给，免得显示一串数字
-      shards: b.shards?.ids.every((s) => shards[s]) ? b.shards.ids.map((s) => shards[s]) : undefined,
-      later: b.later.map((slot) => slot.map(([i]) => nm(items, i))),
-    };
+    buildsOut[id] = { region: b.region, games: b.games, patch: patchOf(b.patch), ...toWeb(b) };
+  }
+
+  // 对位出装（全球黄金+）。在某个对手的详情里，整套换成打这个对手的出装，跟「平时」不一样的项标出来。
+  // 「平时」= 这个英雄打各个对手时最常见的那个选择（每项单独取众数），不拿通用出装比：
+  //   - 通用出装有的用美服，美服和全球习惯不同（奥拉夫美服带虚弱、全球带幽灵），比出来全是假差别；
+  //   - 通用出装文件和对位文件选法也对不上（弗拉基米尔通用写引燃，28 个对位全是幽灵）。
+  // 同一套对位文件内部比，差别才是「打这个对手才换」。对位不到 MIN_PAIRS 个的英雄，平时就用全球通用出装（ref）。
+  // 某一项场次不到 FIELD_MIN 就用平时的。d 记明显不同的项（核心装备换了、基石换了、出门 / 召唤师换了），网页标出来；
+  // 只是顺序、小符文、后面几件不同的，照样换成对位的，但不标
+  // 输出 mBuildsOut[我] = { base: 平时那套, o: { 对手: { g: 核心局数, patch, 跟平时不一样的项…, d } } }
+  const FIELD_MIN = 100, MIN_PAIRS = 5;
+  let mSrc = null;
+  try { mSrc = await readJson('data/raw/matchup_builds.json'); } catch { console.warn('没有 data/raw/matchup_builds.json，这次不带对位出装'); }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const sameSet = (a = [], b = []) => same([...a].sort(), [...b].sort());
+  // 每项：games 用哪一项的场次判断够不够；big 判断算不算「明显不同」
+  const FIELDS = {
+    core: { big: (a, b) => !sameSet(a?.items, b?.items) },
+    later: { games: 'core' },
+    runes: { big: (a, b) => a?.perks[0] !== b?.perks[0] },
+    shards: {},
+    start: { big: (a, b) => !sameSet(a, b) },
+    spells: { big: (a, b) => !sameSet(a, b) },
+    skills: {},
+  };
+  const key = (f, v) => JSON.stringify(f === 'core' ? v?.items : f === 'spells' ? v && [...v].sort() : v);
+  for (const [meKey, opps] of Object.entries(mSrc?.b || {})) {
+    const me = idByKey[meKey], raw = buildSrc.builds[meKey]; if (!buildsOut[me]) continue;
+    const ref = toWeb(raw.ref || raw);
+    const rows = Object.entries(opps).filter(([oppKey, mb]) => idByKey[oppKey] && (mb.core?.games || 0) >= FIELD_MIN)
+      .map(([oppKey, mb]) => [idByKey[oppKey], mb, toWeb(mb)]);
+    mPairs += Object.keys(opps).length;
+    if (!rows.length) continue;
+    const enough = (mb, f) => (mb[FIELDS[f].games || f]?.games || 0) >= FIELD_MIN && mb[f] != null;
+    const base = {};
+    for (const f of Object.keys(FIELDS)) {
+      const votes = {};
+      for (const [, mb, w] of rows) if (enough(mb, f) && w[f] != null) { const k = key(f, w[f]); (votes[k] ||= [0, w[f]])[0]++; }
+      const top = Object.values(votes).sort((x, y) => y[0] - x[0])[0];
+      base[f] = rows.length >= MIN_PAIRS && top ? top[1] : ref[f];
+    }
+    if (base.core) delete base.core.share; // 平时这套是众数，没有「占多少局」
+    const o = {};
+    for (const [opp, mb, w] of rows) {
+      const out = {}, d = [];
+      for (const [f, { big }] of Object.entries(FIELDS)) {
+        if (!enough(mb, f) || key(f, w[f]) === key(f, base[f])) continue;
+        out[f] = w[f];
+        if (big && big(w[f], base[f])) d.push(f);
+      }
+      if (out.core) delete out.core.share;
+      if (d.length) mChanged++;
+      o[opp] = { g: mb.core.games, patch: patchOf(mb.patch), ...out, ...(d.length ? { d: d.join(',') } : {}) };
+    }
+    mBuildsOut[me] = { base, o };
   }
 }
 
@@ -193,7 +252,7 @@ await writeFile(join(WEB, 'data', 'global.json'), JSON.stringify({
   source: `U.GG 全球黄金+，${ugg.patches.join(' + ').replace(/_/g, '.')}`, m: glob,
 }));
 await writeFile(join(WEB, 'data', 'builds.json'), JSON.stringify({
-  source: buildSrc ? 'U.GG 上单黄金+' : '', fetched: buildSrc?.fetched || '', b: buildsOut,
+  source: buildSrc ? 'U.GG 上单黄金+' : '', fetched: buildSrc?.fetched || '', b: buildsOut, m: mBuildsOut,
 }));
 await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
   general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,
@@ -262,6 +321,7 @@ await writeFile(join(WEB, 'sw.js'), template.replace('__VERSION__', version).rep
 console.log(`美服：${naOrder.length} 个英雄有上单数据；国服：101 上单榜 ${cnTop.length} 个，覆盖 ${overrides} 个对位`);
 console.log(`对位笔记：Terry 的 ${myCount} 条，101 AI 打法 ${aiCount} 对`);
 console.log(`出装：${Object.keys(buildsOut).length} 个英雄（${Object.values(buildsOut).filter((b) => b.region === 'global').length} 个美服场次太少，用全球）`);
+console.log(`对位出装：${mPairs} 对里 ${Object.values(mBuildsOut).reduce((s, x) => s + Object.keys(x.o).length, 0)} 对够局数，其中 ${mChanged} 对核心装备 / 基石 / 出门 / 召唤师和这个英雄平时明显不同`);
 let iconBytes = 0;
 for (const f of keepIcons) iconBytes += (await stat(join(WEB, 'icons', f)).catch(() => ({ size: 0 }))).size;
 console.log(`头像：新下载 ${downloaded} 个，新压缩 ${toEncode.length} 个，web/icons/ 共 ${Math.round(iconBytes / 1024)}KB`);

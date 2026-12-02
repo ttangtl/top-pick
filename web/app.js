@@ -269,22 +269,34 @@ function aiHtml(n, mine, enemy) {
     sec('团战', n.team ? `<p>${esc(n.team)}</p>` : '') + '</div>';
 }
 
-// 出装（U.GG 上单，不分对手）：点开一行时放在笔记上面
+// 出装（U.GG 上单）：点开一行时放在笔记上面。传了 enemy 且有这个对位的出装，就整套用对位的（全球黄金+）：
+// 这个英雄「平时」那套（打各个对手最常见的，mb.base）盖上这个对位不一样的项（mb.o[enemy]）。
+// 明显不同的项（d）标「换了」，后面小字写平时出什么。没有对位出装就是不分对手的通用出装
 const PRI = (p) => (p ? `主${p[0]} 副${p[1]}` : '');
-function buildHtml(id) {
-  const b = state.builds?.b?.[id];
-  if (!b) return '';
-  const line = (label, body) => (body ? `<p><b>${label}</b>${esc(body)}</p>` : '');
+function buildHtml(id, enemy) {
+  const gen = state.builds?.b?.[id];
+  if (!gen) return '';
+  const mb = enemy ? state.builds.m?.[id] : null, m = mb?.o[enemy];
+  const usual = m ? mb.base : gen;
+  const b = m ? { ...gen, ...mb.base, ...m } : gen;
+  const changed = new Set((m?.d || '').split(',').filter(Boolean));
+  const line = (label, body, key, was) => (body
+    ? `<p${changed.has(key) ? ' class="chg"' : ''}><b>${label}</b>${esc(body)}` +
+      (changed.has(key) ? `<span class="tag">换了</span>${was ? `<small>打多数对手是 ${esc(was)}</small>` : ''}` : '') + '</p>'
+    : '');
   const later = b.later.map((slot, i) => (slot.length ? `第${i + 4}件 ${slot.join(' / ')}` : '')).filter(Boolean).join('；');
-  const where = b.region === 'global' ? '全球' : '美服';
-  return `<div class="build"><div class="src">出装 · ${where}${state.builds.source.replace('U.GG ', '')} ${b.patch}，不分对手` +
-    (b.core?.games ? ` · 核心三件 ${b.core.games.toLocaleString()} 局，胜率 ${b.core.wr}%` : '') + '</div>' +
-    line('符文', b.runes && `${b.runes.primary}：${b.runes.perks.slice(0, 4).join('、')}　${b.runes.sub}：${b.runes.perks.slice(4).join('、')}`) +
+  const runeTxt = (r) => r && `${r.primary}：${r.perks.slice(0, 4).join('、')}　${r.sub}：${r.perks.slice(4).join('、')}`;
+  const src = m
+    ? `打${nameOf(enemy)}的出装 · U.GG 全球${state.builds.source.replace('U.GG 上单', '')} ${m.patch} · 这个对位核心三件 ${m.g.toLocaleString()} 局`
+    : `出装 · ${gen.region === 'global' ? '全球' : '美服'}${state.builds.source.replace('U.GG ', '')} ${gen.patch}，不分对手` +
+      (gen.core?.games ? ` · 核心三件 ${gen.core.games.toLocaleString()} 局${gen.core.share != null ? `（占 ${gen.core.share}%）` : ''}` : '');
+  return `<div class="build"><div class="src">${src}</div>` +
+    line('符文', runeTxt(b.runes), 'runes', usual.runes?.perks[0]) +
     line('碎片', b.shards?.join(' / ')) +
     line('技能', b.skills && `${PRI(b.skills.priority)}　前三级 ${b.skills.first.join(' ')}`) +
-    line('召唤师', b.spells?.join(' + ')) +
-    line('出门', b.start?.join(' + ')) +
-    line('核心', b.core?.items.join(' → ')) +
+    line('召唤师', b.spells?.join(' + '), 'spells', usual.spells?.join(' + ')) +
+    line('出门', b.start?.join(' + '), 'start', usual.start?.join(' + ')) +
+    line('核心', b.core?.items.join(' → '), 'core', usual.core?.items.join(' → ')) +
     line('后面', later) + '</div>';
 }
 
@@ -301,7 +313,7 @@ function rowHtml(r, enemy) {
   const row = `<div class="row"><img src="${icon(r.id)}" alt=""><span class="nm">${nameOf(r.id)}${tierTag(r.tier)}${mark}${plus}</span>` +
     `<span class="wr ${b ? `c-${b.key}` : 'c-none'}">${r.wr != null ? fmt(r.wr) : '—'}</span>` +
     `<span class="g">${r.games != null && b ? `${r.games} 局 · ${b.label}` : ''}</span></div>`;
-  const build = buildHtml(r.id);
+  const build = buildHtml(r.id, enemy);
   if (!mark && !build) return row;
   return `<details class="nrow"><summary>${row}</summary><div class="notes">${build}${myNotesHtml(mine)}${ai ? aiHtml(ai, r.id, enemy) : ''}</div></details>`;
 }
@@ -336,7 +348,7 @@ function openEnemy(enemy, refresh = false) {
     (all.length ? all.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有。数据上占优势的英雄都已经在上面了。</div>') +
     (others.length ? `<details class="others"><summary>其他有笔记的对位（${others.length}）</summary>${others.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
     compNote() +
-    (state.builds ? '<div class="note">点任意一行看出装（符文、加点、核心装备，不分对手）。</div>' : '') +
+    (state.builds ? `<div class="note">点任意一行看出装。有打${nameOf(enemy)}的对位出装（全球黄金+）就用对位的，跟平时不一样的地方标「换了」；没有就是不分对手的通用出装。</div>` : '') +
     (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。</div>` : '') +
     `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。少于 ${MIN_GAMES} 局的对位不算；其余按 ${K} 局的权重往全球胜率拉，场次少的不会因为偶然结果排到前面，主要看全球数据。</div>`;
   if (!$('#sheet').open) $('#sheet').showModal();

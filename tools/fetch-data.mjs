@@ -2,6 +2,7 @@
 // 来源和坑见 docs/数据来源.md。
 //   - U.GG 静态对位文件：美服(1)、韩服(3)、全球(12)，黄金(5) + 铂金及以上(10) = 黄金+，上单(4)，合并最近两个版本
 //   - U.GG 出装文件：美服黄金+ 上单（场次太少的英雄用全球），只用最新版本
+//   - U.GG 对位出装文件：全球黄金+，打某个对手时的出装（对局多的约 2500 对）
 //   - 腾讯 101：国服黄金+(itier=24) 上单榜 + 每个英雄最好/最差各 5 个对位（连同腾讯 AI 写的对位打法）
 //   - Data Dragon：英雄列表和头像版本；腾讯英雄列表：中文名和搜索关键词
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -89,37 +90,50 @@ await pool(champions, 6, async (c) => {
 const latest = patches[patches.length - 1];
 const BUILD_REGIONS = { na: '1', global: '12' };
 const builds = {}; // builds[champKey] = { region, games, runes, spells, start, core, skills, later }
+// 通用出装和对位出装（matchups/我_对手）是同一种 overview 文件，用同一个解析
+const parseOverview = (j, code) => {
+  const rows = RANKS.map((rk) => j?.[code]?.[rk]?.[TOP]?.[0]).filter(Array.isArray);
+  if (!rows.length) return null;
+  const games = rows.reduce((s, r) => s + (r[6]?.[1] || 0), 0);
+  const best = (i) => rows.map((r) => r[i]).filter((x) => x && x[0] > 0).sort((a, b) => b[0] - a[0])[0] || null;
+  const runes = best(0), spells = best(1), start = best(2), core = best(3), skills = best(4), shards = best(8);
+  // 第4/5/6件：两个段位按装备合并场次，每格留前 3
+  const later = [0, 1, 2].map((slot) => {
+    const agg = {};
+    for (const r of rows) for (const [item, w, g] of r[5]?.[slot] || []) { const a = (agg[item] ||= [0, 0]); a[0] += w; a[1] += g; }
+    return Object.entries(agg).sort((a, b) => b[1][1] - a[1][1]).slice(0, 3).map(([item, [w, g]]) => [Number(item), w, g]);
+  });
+  return {
+    games,
+    runes: runes && { games: runes[0], wins: runes[1], primary: runes[2], sub: runes[3], perks: runes[4] },
+    spells: spells && { games: spells[0], wins: spells[1], ids: spells[2] },
+    start: start && { games: start[0], wins: start[1], ids: start[2] },
+    core: core && { games: core[0], wins: core[1], ids: core[2] },
+    skills: skills && { games: skills[0], wins: skills[1], order: skills[2], priority: skills[3] },
+    shards: shards && { games: shards[0], wins: shards[1], ids: shards[2].map(Number) }, // 进攻、灵活、防御三行
+    later,
+  };
+};
 // 新版本刚出那几天最新版本场次少：核心三件不到 100 局时，看上一个版本，哪个局数多用哪个
 const buildFor = async (c, patch) => {
   const ver = versions[patch]?.overview || '1.5.0';
   const j = await getJson(`https://stats2.u.gg/lol/1.5/overview/${patch}/ranked_solo_5x5/${c.key}/${ver}.json`);
   if (!j) return null;
-  const pickRegion = (code) => {
-    const rows = RANKS.map((rk) => j?.[code]?.[rk]?.[TOP]?.[0]).filter(Array.isArray);
-    if (!rows.length) return null;
-    const games = rows.reduce((s, r) => s + (r[6]?.[1] || 0), 0);
-    const best = (i) => rows.map((r) => r[i]).filter((x) => x && x[0] > 0).sort((a, b) => b[0] - a[0])[0] || null;
-    const runes = best(0), spells = best(1), start = best(2), core = best(3), skills = best(4), shards = best(8);
-    // 第4/5/6件：两个段位按装备合并场次，每格留前 3
-    const later = [0, 1, 2].map((slot) => {
-      const agg = {};
-      for (const r of rows) for (const [item, w, g] of r[5]?.[slot] || []) { const a = (agg[item] ||= [0, 0]); a[0] += w; a[1] += g; }
-      return Object.entries(agg).sort((a, b) => b[1][1] - a[1][1]).slice(0, 3).map(([item, [w, g]]) => [Number(item), w, g]);
-    });
-    return {
-      games,
-      runes: runes && { games: runes[0], wins: runes[1], primary: runes[2], sub: runes[3], perks: runes[4] },
-      spells: spells && { games: spells[0], wins: spells[1], ids: spells[2] },
-      start: start && { games: start[0], wins: start[1], ids: start[2] },
-      core: core && { games: core[0], wins: core[1], ids: core[2] },
-      skills: skills && { games: skills[0], wins: skills[1], order: skills[2], priority: skills[3] },
-      shards: shards && { games: shards[0], wins: shards[1], ids: shards[2].map(Number) }, // 进攻、灵活、防御三行
-      later,
-    };
-  };
-  const na = pickRegion(BUILD_REGIONS.na);
-  const b = na && (na.core?.games || 0) >= 100 ? { region: 'na', ...na } : (() => { const g = pickRegion(BUILD_REGIONS.global); return g && { region: 'global', ...g }; })();
+  const na = parseOverview(j, BUILD_REGIONS.na), gl = parseOverview(j, BUILD_REGIONS.global);
+  // 用美服的时候也留一份全球的（ref）：对位出装是全球的，要跟全球通用出装比才知道哪些是「打这个对手才换」，
+  // 跟美服比的话美服和全球本来的习惯差别（比如奥拉夫美服带虚弱、全球带幽灵）会被当成对位差别
+  const b = na && (na.core?.games || 0) >= 100 ? { region: 'na', ...na, ref: gl && slim(gl) } : gl && { region: 'global', ...gl };
   return b && { patch, ...b };
+};
+const slim = (b) => b && {
+  games: b.games,
+  runes: b.runes && { games: b.runes.games, primary: b.runes.primary, sub: b.runes.sub, perks: b.runes.perks },
+  spells: b.spells && { games: b.spells.games, ids: b.spells.ids },
+  start: b.start && { games: b.start.games, ids: b.start.ids },
+  core: b.core && { games: b.core.games, ids: b.core.ids },
+  skills: b.skills && { games: b.skills.games, order: b.skills.order, priority: b.skills.priority },
+  shards: b.shards && { games: b.shards.games, ids: b.shards.ids },
+  later: b.later.map((slot) => slot.map(([item, , g]) => [item, g])),
 };
 const coreGames = (b) => b?.core?.games || 0;
 await pool(champions, 6, async (c) => {
@@ -132,6 +146,34 @@ await pool(champions, 6, async (c) => {
 });
 const fromPrev = Object.values(builds).filter((b) => b.patch !== latest).length;
 console.log(`U.GG builds ${latest}: ${Object.keys(builds).length} champions (${Object.values(builds).filter((b) => b.region === 'global').length} 用全球，${fromPrev} 用上一个版本)`);
+
+// ---------- U.GG 对位出装（打某个对手时的出装） ----------
+// 文件 overview/{版本}/ranked_solo_5x5/matchups/{我}_{对手}/ 和通用出装格式一样。美服单个对位只有几十到几百局，
+// 不够，所以只用全球黄金+；只拉全球两个版本合计 ≥ MATCHUP_MIN 局的对位（约 2500 对）。
+// 最新版本核心三件不到 100 局时看上一个版本。拉不到的对位网页就显示通用出装，所以这里失败不算数据不全
+const MATCHUP_MIN = 2000;
+const pairs = Object.entries(ugg.global).flatMap(([me, opps]) =>
+  Object.entries(opps).filter(([opp, [, g]]) => g >= MATCHUP_MIN && opp !== me).map(([opp]) => [me, opp]));
+const matchupFor = async (me, opp, patch) => {
+  const ver = versions[patch]?.overview || '1.5.0';
+  const j = await getJson(`https://stats2.u.gg/lol/1.5/overview/${patch}/ranked_solo_5x5/matchups/${me}_${opp}/${ver}.json`);
+  const b = j && parseOverview(j, BUILD_REGIONS.global);
+  return b && { patch, ...slim(b) };
+};
+const mBuilds = {}; // mBuilds[我][对手] = { patch, games, runes, spells, start, core, skills, shards, later }
+let mFail = 0;
+await pool(pairs, 6, async ([me, opp]) => {
+  try {
+    let b = await matchupFor(me, opp, latest);
+    if (coreGames(b) < 100 && patches.length > 1) {
+      const prev = await matchupFor(me, opp, patches[patches.length - 2]);
+      if (coreGames(prev) > coreGames(b)) b = prev;
+    }
+    if (b) (mBuilds[me] ||= {})[opp] = b;
+  } catch { mFail++; }
+});
+const mCount = Object.values(mBuilds).reduce((s, o) => s + Object.keys(o).length, 0);
+console.log(`U.GG 对位出装：${mCount}/${pairs.length} 对${mFail ? `（${mFail} 对没拉到）` : ''}`);
 
 // 装备、符文、召唤师技能的中文名（Data Dragon）
 const DD = `https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/zh_CN`;
@@ -204,4 +246,5 @@ await writeFile(join(RAW, 'ugg.json'), JSON.stringify({ fetched: stamp, ...ugg }
 await writeFile(join(RAW, 'cn101.json'), JSON.stringify({ fetched: stamp, version: cnVersion, itier: 24, top: cnTop, matchups: cnMatchups }));
 await writeFile(join(RAW, 'cn101_notes.json'), JSON.stringify({ fetched: stamp, version: cnVersion, itier: 24, notes: cnNotes }));
 await writeFile(join(RAW, 'builds.json'), JSON.stringify({ fetched: stamp, patch: latest, builds, names }));
-console.log('wrote data/raw/{champions,ugg,cn101,cn101_notes,builds}.json');
+await writeFile(join(RAW, 'matchup_builds.json'), JSON.stringify({ fetched: stamp, patch: latest, min: MATCHUP_MIN, b: mBuilds }));
+console.log('wrote data/raw/{champions,ugg,cn101,cn101_notes,builds,matchup_builds}.json');
