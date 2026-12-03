@@ -323,6 +323,16 @@ function compNote() {
   return on.length ? `<div class="note">阵容开关：${on.join('、')}。合阵容的英雄（标了 + 的）排序时每合一项加 ${BONUS} 个点（半前排补前排加一半），最多加 ${BONUS_CAP} 个点；档位门槛不变，显示的胜率也不含加分。</div>` : '';
 }
 
+// 「我拿别的」：不在推荐里的英雄也能搜出来看胜率、出装、打法（先选里 enemy 为空，只看通用出装）
+const pickSearchHtml = (enemy) =>
+  `<h3>我拿别的 <small>${enemy ? '上面没有的，搜出来看胜率、出装、打法' : '上面没有的，搜出来看出装'}</small></h3>` +
+  '<input id="pq" class="cq" type="search" placeholder="搜你要拿的英雄" autocomplete="off"><div id="pres"></div>';
+function renderPickSearch(q) {
+  const enemy = state.openEnemy;
+  $('#pres').innerHTML = search(q).filter((c) => c.id !== enemy).slice(0, 6)
+    .map((c) => rowHtml({ id: c.id, tier: tierOf(c.id), ...((enemy && wrOf(c.id, enemy)) || { wr: null, games: null }) }, enemy)).join('');
+}
+
 function openEnemy(enemy, refresh = false) {
   const d = state.data[state.server];
   const minePicks = myPicks(enemy);
@@ -347,6 +357,7 @@ function openEnemy(enemy, refresh = false) {
     `<h3>数据上也克它，但没过你的档位门槛</h3>` +
     (all.length ? all.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有。数据上占优势的英雄都已经在上面了。</div>') +
     (others.length ? `<details class="others"><summary>其他有笔记的对位（${others.length}）</summary>${others.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
+    pickSearchHtml(enemy) +
     compNote() +
     (state.builds ? `<div class="note">点任意一行看出装。有打${nameOf(enemy)}的对位出装（全球黄金+）就用对位的，跟平时不一样的地方标「换了」；没有就是不分对手的通用出装。</div>` : '') +
     (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。</div>` : '') +
@@ -361,7 +372,7 @@ async function loadNotes() {
   if (builds && Object.keys(builds.b).length) state.builds = builds;
   if (notes) state.notes = notes;
   if (!notes && !builds) return;
-  if ($('#sheet').open && state.openEnemy && !$('#sheetBody details[open]')) openEnemy(state.openEnemy, true);
+  if ($('#sheet').open && state.openEnemy && !$('#sheetBody details[open]') && !$('#pq')?.value) openEnemy(state.openEnemy, true);
 }
 
 function openBlind() {
@@ -371,6 +382,7 @@ function openBlind() {
     `<div class="head"><div><h2>先选</h2><small>${state.data[state.server].label} · 对面上单还没出</small></div></div>` +
     `<h3>顺序 <small>${anyOn() ? '先看合不合阵容，一样合的奥恩、厄加特优先，再按平均胜率' : '奥恩 → 厄加特 → 其余 4、5 档按平均胜率'}</small></h3>` +
     list.map((r) => rowHtml({ ...r, games: null })).join('') +
+    pickSearchHtml(null) +
     compNote() +
     `<div class="note">平均胜率 = 对出场最多的 ${BLIND_POOL} 个上单的胜率，按它们的出场次数加权。版本强不强、被克多不多都算在里面。</div>`;
   $('#sheet').showModal();
@@ -530,6 +542,7 @@ async function main() {
   });
   $('#sheetBody').addEventListener('input', (e) => {
     if (e.target.id === 'cq') $('#cres').innerHTML = resultsHtml(search(e.target.value).slice(0, 8));
+    if (e.target.id === 'pq') renderPickSearch(e.target.value);
   });
 
   $('#sheet .close').addEventListener('click', () => $('#sheet').close());
