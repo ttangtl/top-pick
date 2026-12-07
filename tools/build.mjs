@@ -127,13 +127,19 @@ const buildsOut = {};
 const mBuildsOut = {}; // mBuildsOut[我][对手] = { g: 核心局数, patch, 和通用不一样的字段…, d: '明显不同的字段' }
 let mPairs = 0, mChanged = 0;
 if (buildSrc) {
-  const { items, styles, runes, spells, shards = {} } = buildSrc.names;
+  const { items, styles, runes, spells, shards = {}, runeSlot = {} } = buildSrc.names;
+  // U.GG 的 6 个符文只有基石固定在最前，其余乱序、主系副系混着（2026-12-07 查：2889 套里 2215 套主副系混了）。
+  // 排成游戏里的顺序：主系 4 个按行，再副系 2 个按行。网页按「前 4 个主系、后 2 个副系」显示
+  const sortPerks = (r) => {
+    const rank = (id) => { const [style, row] = runeSlot[id] || []; return (style === r.primary ? 0 : style === r.sub ? 10 : 20) + (row ?? 9); };
+    return r.perks.every((id) => runeSlot[id]) ? [...r.perks].sort((x, y) => rank(x) - rank(y)) : r.perks;
+  };
   const nm = (dict, id) => dict[id] || String(id);
   const patchOf = (p) => (p || buildSrc.patch).replace(/_/g, '.');
   // 核心三件不给胜率：能做出三件装的局本来就打得久、没被打崩，胜率普遍 54% 上下，看了会误会。改给「占这个英雄多少局」：
   // 占比低（奥恩只有 3%）说明大家出法很散，这一套只是最常见的一种
   const toWeb = (b) => ({
-    runes: b.runes && { primary: nm(styles, b.runes.primary), sub: nm(styles, b.runes.sub), perks: b.runes.perks.map((r) => nm(runes, r)) },
+    runes: b.runes && { primary: nm(styles, b.runes.primary), sub: nm(styles, b.runes.sub), perks: sortPerks(b.runes).map((r) => nm(runes, r)) },
     spells: b.spells?.ids.map((s) => nm(spells, s)),
     start: b.start?.ids.map((i) => nm(items, i)),
     core: b.core && { items: b.core.ids.map((i) => nm(items, i)), games: b.core.games, share: b.games ? Math.round((1000 * b.core.games) / b.games) / 10 : null },
@@ -211,17 +217,31 @@ let aiSrc = { notes: {} };
 try { aiSrc = await readJson('data/raw/cn101_notes.json'); } catch { console.warn('没有 data/raw/cn101_notes.json，先跑 node tools/fetch-data.mjs'); }
 const parts = (s) => (s || '').split('#').map((x) => x.trim()).filter(Boolean);
 const tagged = (s) => parts(s).map((x) => { const i = x.indexOf('_'); return i > 0 && i <= 4 ? [x.slice(0, i), x.slice(i + 1).trim()] : ['', x]; });
+const noteOut = (n) => ({
+  wr: n.wr, games: n.games, summary: n.summary || '', laning: tagged(n.laning), skills: tagged(n.skill_responses),
+  items: parts(n.counter_items), runes: parts(n.key_runes), spells: n.summoner_spells || '', team: n.teamfight_plan || '',
+});
 const aiNotes = {};
 let aiCount = 0;
 for (const [aKey, opps] of Object.entries(aiSrc.notes)) {
   const a = idByKey[aKey]; if (!a) continue;
   for (const [bKey, n] of Object.entries(opps)) {
     const b = idByKey[bKey]; if (!b) continue;
-    (aiNotes[a] ||= {})[b] = {
-      wr: n.wr, games: n.games, summary: n.summary || '', laning: tagged(n.laning), skills: tagged(n.skill_responses),
-      items: parts(n.counter_items), runes: parts(n.key_runes), spells: n.summoner_spells || '', team: n.teamfight_plan || '',
-    };
+    (aiNotes[a] ||= {})[b] = noteOut(n);
     aiCount++;
+  }
+}
+// 补全的打法（tools/fetch-notes.mjs 攒的：各段位、各版本的两头对位）。黄金+ 当前版本已经有的不重复放。
+// 量大（几千对、十几 MB），不进离线缓存清单：按对面英雄拆成 web/data/ai/{对面}.json，点开详情时才下载
+const TIER_NAME = { 255: '所有段位', 88: '峡谷之巅', 10: '王者', 9: '宗师', 28: '大师+', 8: '大师', 27: '钻石+', 7: '钻石', 26: '翡翠+', 6: '翡翠', 25: '铂金+', 5: '铂金', 24: '黄金+', 4: '黄金', 3: '白银', 2: '黄铜', 1: '黑铁' };
+const aiMore = {}; // aiMore[对面][我] = 打法
+let moreCount = 0;
+for (const f of await readdir(join(ROOT, 'data', 'raw', 'cn101_all')).catch(() => [])) {
+  const a = idByKey[f.replace('.json', '')]; if (!a) continue;
+  for (const [bKey, n] of Object.entries(await readJson(`data/raw/cn101_all/${f}`))) {
+    const b = idByKey[bKey]; if (!b || aiNotes[a]?.[b]) continue;
+    (aiMore[b] ||= {})[a] = { v: n.v, tier: TIER_NAME[n.t] || '', ...noteOut(n) };
+    moreCount++;
   }
 }
 const ids = new Set(champions.map((c) => c.id));
@@ -256,8 +276,20 @@ await writeFile(join(WEB, 'data', 'builds.json'), JSON.stringify({
 }));
 await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
   general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,
+  more: Object.keys(aiMore), // 哪些对面有补全的打法文件（data/ai/），没有的不去下载
   aiSource: `101 国服黄金+ ${aiSrc.version || ''}，${aiSrc.fetched || ''} 拉取`,
 }));
+
+// 补全的打法：一个对面一个文件，内容没变就不重写；没有打法的对面不留文件
+await mkdir(join(WEB, 'data', 'ai'), { recursive: true });
+let aiBytes = 0;
+for (const c of champions) {
+  const file = join(WEB, 'data', 'ai', `${c.id}.json`);
+  if (!aiMore[c.id]) { await unlink(file).catch(() => {}); continue; }
+  const text = JSON.stringify(aiMore[c.id]);
+  aiBytes += Buffer.byteLength(text);
+  if ((await readFile(file, 'utf8').catch(() => '')) !== text) await writeFile(file, text);
+}
 
 // 头像：原图（Data Dragon 128×128 PNG，约 28KB）存 data/raw/icons/，没有才下载；
 // 网页用的压成 JPEG（质量 85，约 5.6KB），放大 3 倍看和原图几乎没差别（11-26 对比过）。
@@ -314,12 +346,14 @@ const files = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest'
   ...(await readdir(join(WEB, 'icons'))).map((f) => `icons/${f}`)];
 const hash = createHash('sha1');
 for (const f of files) { if (f === './') continue; try { hash.update(await readFile(join(WEB, f))); } catch {} }
+// data/ai/ 不在清单里（用到才下载、下载了才缓存），但内容变了缓存版本也要变，不然手机上一直是旧的
+for (const id of Object.keys(aiMore).sort()) hash.update(JSON.stringify(aiMore[id]));
 const version = hash.digest('hex').slice(0, 10);
 const template = await readFile(join(ROOT, 'tools', 'sw.template.js'), 'utf8');
 await writeFile(join(WEB, 'sw.js'), template.replace('__VERSION__', version).replace('__FILES__', JSON.stringify(files)));
 
 console.log(`美服：${naOrder.length} 个英雄有上单数据；国服：101 上单榜 ${cnTop.length} 个，覆盖 ${overrides} 个对位`);
-console.log(`对位笔记：Terry 的 ${myCount} 条，101 AI 打法 ${aiCount} 对`);
+console.log(`对位笔记：Terry 的 ${myCount} 条，101 AI 打法 ${aiCount} 对（黄金+ 当前版本，进离线缓存）+ 补全 ${moreCount} 对（其他段位 / 版本，web/data/ai/ 共 ${(aiBytes / 1048576).toFixed(1)}MB，点开才下载）`);
 console.log(`出装：${Object.keys(buildsOut).length} 个英雄（${Object.values(buildsOut).filter((b) => b.region === 'global').length} 个美服场次太少，用全球）`);
 console.log(`对位出装：${mPairs} 对里 ${Object.values(mBuildsOut).reduce((s, x) => s + Object.keys(x.o).length, 0)} 对够局数，其中 ${mChanged} 对核心装备 / 基石 / 出门 / 召唤师和这个英雄平时明显不同`);
 let iconBytes = 0;

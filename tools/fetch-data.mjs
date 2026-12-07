@@ -184,6 +184,8 @@ const names = {
   items: Object.fromEntries(Object.entries(ddItems).map(([id, it]) => [id, it.name])),
   styles: Object.fromEntries(ddRunes.map((s) => [s.id, s.name])),
   runes: Object.fromEntries(ddRunes.flatMap((s) => s.slots.flatMap((sl) => sl.runes.map((r) => [r.id, r.name])))),
+  // 每个符文在哪个系、第几行。U.GG 给的 6 个符文除了基石在最前，其余是乱序的（主系副系混着），build 时靠这个排回游戏里的顺序
+  runeSlot: Object.fromEntries(ddRunes.flatMap((s) => s.slots.flatMap((sl, row) => sl.runes.map((r) => [r.id, [s.id, row]])))),
   spells: Object.fromEntries(Object.values(ddSpells).map((s) => [s.key, s.name])),
   shards: {},
 };

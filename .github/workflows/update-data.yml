@@ -12,6 +12,11 @@ on:
     # 今天（UTC）已经拉过数据就跳过，所以正常情况下一天只提交一次。
     - cron: '0 14 * * *'
   workflow_dispatch:
+    inputs:
+      notes_versions:
+        description: '补 101 对位打法的版本（空格隔开，比如 16.22 16.23；一个版本约半小时）。留空 = 和每天一样只拉当天轮到的 3 个段位'
+        required: false
+        default: ''
 
 permissions:
   contents: write # 提交新数据
@@ -42,6 +47,13 @@ jobs:
       - name: 拉数据
         if: steps.check.outputs.skip != 'true'
         run: node tools/fetch-data.mjs
+      # 101 对位打法补全：慢慢拉（约 5 分钟），拉不到也不算失败，见 tools/fetch-notes.mjs 开头
+      - name: 补 101 对位打法
+        if: steps.check.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          NOTES_VERSIONS: ${{ inputs.notes_versions }}
+        run: node tools/fetch-notes.mjs @("$env:NOTES_VERSIONS" -split '\s+' | Where-Object { $_ -match '^\d+\.\d+$' })
       - name: 生成网页数据
         if: steps.check.outputs.skip != 'true'
         run: node tools/build.mjs

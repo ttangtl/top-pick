@@ -53,6 +53,7 @@ const state = {
   slot: { side: 'ally', i: 0 }, // 阵容面板里正在填的格子
   notes: null,                  // 对位笔记，页面画好后再加载（约 1MB）
   builds: null,                 // 出装，和笔记一起晚加载
+  aiMore: {},                   // 补全的 101 打法：aiMore[对面][我]，点开哪个对面才下载哪个
   openEnemy: null,              // 详情里正在看的对面英雄
 };
 
@@ -251,15 +252,18 @@ function renderComp() {
 // Terry 自己的笔记放最上面；101 是腾讯 AI 写的，质量参差，只当参考
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 const pairNotes = (mine, enemy) => state.notes?.pair?.[mine]?.[enemy] || [];
-const aiNote = (mine, enemy) => state.notes?.ai?.[mine]?.[enemy] || null;
+// 101 打法两份：notes.json 里的（黄金+ 当前版本，离线也有）和补全的（其他段位 / 版本，点开某个对面时才下载，见 loadMore）
+const aiNote = (mine, enemy) => state.notes?.ai?.[mine]?.[enemy] || state.aiMore[enemy]?.[mine] || null;
 const hasNote = (mine, enemy) => pairNotes(mine, enemy).length > 0 || !!aiNote(mine, enemy);
+// 「其他有笔记的对位」只收自己的笔记和黄金+ 当前版本的 101；补全的太多（一个对面几十个），要看就在「我拿别的」里搜
+const hasMainNote = (mine, enemy) => pairNotes(mine, enemy).length > 0 || !!state.notes?.ai?.[mine]?.[enemy];
 const myNotesHtml = (list) => list.map((n) => `<p class="mynote"><small>${esc(n.date)}</small>${esc(n.text)}</p>`).join('');
 
 function aiHtml(n, mine, enemy) {
   const sec = (title, body) => (body ? `<details class="sub"><summary>${title}</summary>${body}</details>` : '');
   const lines = (arr, label) => arr.map(([t, s]) => `<p>${t ? `<b>${esc(label(t))}</b>` : ''}${esc(s)}</p>`).join('');
   const plain = (arr) => arr.map((s) => `<p>${esc(s)}</p>`).join('');
-  return `<div class="ai"><div class="src">101 腾讯 AI · ${nameOf(mine)}打${nameOf(enemy)}国服胜率 ${n.wr}%（${n.games} 局）</div>` +
+  return `<div class="ai"><div class="src">101 腾讯 AI · ${n.v ? `${n.v} ${n.tier} · ` : ''}${nameOf(mine)}打${nameOf(enemy)}国服胜率 ${n.wr}%（${n.games} 局）</div>` +
     (n.summary ? `<p class="sum">${esc(n.summary)}</p>` : '') +
     sec('对线', lines(n.laning, (t) => `${t} 级`)) +
     sec('技能应对', lines(n.skills, (t) => t)) +
@@ -343,7 +347,7 @@ function openEnemy(enemy, refresh = false) {
   const games = d.games[enemy] || 0;
   // 上面两列没列到、但有笔记的对位（比如先选拿了奥恩，对面后出），收在最下面
   const listed = new Set([...mine, ...all].map((r) => r.id));
-  const others = state.notes ? state.list.filter((id) => id !== enemy && !listed.has(id) && hasNote(id, enemy))
+  const others = state.notes ? state.list.filter((id) => id !== enemy && !listed.has(id) && hasMainNote(id, enemy))
     .map((id) => ({ id, tier: tierOf(id), mine: pairNotes(id, enemy).length, ...(wrOf(id, enemy) || { wr: null, games: null }) }))
     .sort((x, y) => y.mine - x.mine || (y.wr ?? 0) - (x.wr ?? 0)) : [];
   const general = state.notes?.general?.[enemy] || [];
@@ -364,6 +368,17 @@ function openEnemy(enemy, refresh = false) {
     `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。少于 ${MIN_GAMES} 局的对位不算；其余按 ${K} 局的权重往全球胜率拉，场次少的不会因为偶然结果排到前面，主要看全球数据。</div>`;
   if (!$('#sheet').open) $('#sheet').showModal();
   if (!refresh) $('#sheet .sheet').scrollTop = 0;
+  loadMore(enemy);
+}
+
+// 补全的 101 打法：一个对面一个文件，第一次点开这个对面时下载。到了以后原地刷新（已经展开了某一行就不动，免得收起来）
+async function loadMore(enemy) {
+  if (enemy in state.aiMore || !state.notes?.more?.includes(enemy)) return; // 笔记还没到就先不拉，到了会再刷新一次
+  state.aiMore[enemy] = null;
+  try { state.aiMore[enemy] = await getJson(`data/ai/${enemy}.json`); } catch { delete state.aiMore[enemy]; return; } // 没有文件或断网：下次点开再试
+  if (!$('#sheet').open || state.openEnemy !== enemy) return;
+  if ($('#pq')?.value) renderPickSearch($('#pq').value);
+  else if (!$('#sheetBody details[open]')) openEnemy(enemy, true);
 }
 
 // 笔记晚到：正在看详情的话，原地刷新（已展开的会收起，所以只在没展开时刷新）

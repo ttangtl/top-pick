@@ -21,5 +21,12 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((hit) => hit || fetch(e.request)));
+  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((hit) => hit || fetch(e.request).then((res) => {
+    // 补全的对位打法（data/ai/）不在清单里，太大；看过哪个对面就存哪个，之后断网也能看
+    if (res.ok && new URL(e.request.url).pathname.includes('/data/ai/')) {
+      const copy = res.clone();
+      caches.open(CACHE).then((c) => c.put(e.request, copy));
+    }
+    return res;
+  })));
 });
