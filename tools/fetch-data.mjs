@@ -42,9 +42,12 @@ const ddVersion = (await getJson('https://ddragon.leagueoflegends.com/api/versio
 const dd = await getJson(`https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/zh_CN/champion.json`);
 const heroList = JSON.parse(await getText('https://game.gtimg.cn/images/lol/act/img/js/heroList/hero_list.js')).hero;
 const tencentById = Object.fromEntries(heroList.map((h) => [h.heroId, h]));
+// 官方写的「对抗这个英雄的技巧」只在 championFull.json 里（147 / 173 个英雄有，新英雄没有）。拿不到就不带，不影响别的
+const ddFull = await getJson(`https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/zh_CN/championFull.json`).catch(() => null);
 const champions = Object.values(dd.data).map((c) => {
   const t = tencentById[c.key] || {};
-  return { id: c.id, key: Number(c.key), title: c.title, name: c.name, tags: c.tags, keywords: t.keywords || '' };
+  const enemytips = (ddFull?.data?.[c.id]?.enemytips || []).map((s) => s.replace(/^-\s*/, '').trim()).filter(Boolean);
+  return { id: c.id, key: Number(c.key), title: c.title, name: c.name, tags: c.tags, keywords: t.keywords || '', enemytips };
 });
 console.log(`Data Dragon ${ddVersion}: ${champions.length} champions`);
 

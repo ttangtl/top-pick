@@ -250,6 +250,23 @@ for (const id of [...Object.keys(myNotes['通用']), ...Object.keys(myNotes['对
 }
 const myCount = Object.values(myNotes['通用']).length + Object.values(myNotes['对位']).reduce((s, o) => s + Object.keys(o).length, 0);
 
+// 没有专门打法的对位用来垫底的两样（都按对面英雄，不分我拿谁）：
+//   tips：官方「对抗这个英雄的技巧」（Data Dragon）
+//   vs：从别的英雄打它的 101 打法里摘一份「技能应对」（讲对面每个技能怎么躲、什么时候反打，大半通用）。
+//       挑版本最新、段位最接近黄金+ 的那份，网页上写明摘自谁
+const tipsOut = Object.fromEntries(champions.filter((c) => c.enemytips?.length).map((c) => [c.id, c.enemytips]));
+const TIER_PREF = ['黄金+', '黄金', '铂金+', '铂金', '翡翠+', '白银', '翡翠', '所有段位', '钻石+', '钻石', '黄铜', '黑铁'];
+const vNum = (v) => { const [a, b] = String(v || '0.0').split('.').map(Number); return a * 1000 + b; };
+const vsOut = {};
+const offer = (enemy, from, n, v, tier) => {
+  if (!n.skills.length) return;
+  const cand = { from, v, tier, skills: n.skills }, old = vsOut[enemy];
+  const score = (x) => vNum(x.v) * 100 - (TIER_PREF.indexOf(x.tier) + 1 || 99);
+  if (!old || score(cand) > score(old)) vsOut[enemy] = cand;
+};
+for (const [a, opps] of Object.entries(aiNotes)) for (const [b, n] of Object.entries(opps)) offer(b, a, n, aiSrc.version, '黄金+');
+for (const [b, mes] of Object.entries(aiMore)) for (const [a, n] of Object.entries(mes)) offer(b, a, n, n.v, n.tier);
+
 // ---------- 写文件 ----------
 await mkdir(join(WEB, 'data'), { recursive: true });
 await mkdir(join(WEB, 'icons'), { recursive: true });
@@ -277,6 +294,7 @@ await writeFile(join(WEB, 'data', 'builds.json'), JSON.stringify({
 await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
   general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,
   more: Object.keys(aiMore), // 哪些对面有补全的打法文件（data/ai/），没有的不去下载
+  tips: tipsOut, vs: vsOut,
   aiSource: `101 国服黄金+ ${aiSrc.version || ''}，${aiSrc.fetched || ''} 拉取`,
 }));
 
@@ -354,6 +372,7 @@ await writeFile(join(WEB, 'sw.js'), template.replace('__VERSION__', version).rep
 
 console.log(`美服：${naOrder.length} 个英雄有上单数据；国服：101 上单榜 ${cnTop.length} 个，覆盖 ${overrides} 个对位`);
 console.log(`对位笔记：Terry 的 ${myCount} 条，101 AI 打法 ${aiCount} 对（黄金+ 当前版本，进离线缓存）+ 补全 ${moreCount} 对（其他段位 / 版本，web/data/ai/ 共 ${(aiBytes / 1048576).toFixed(1)}MB，点开才下载）`);
+console.log(`垫底的通用应对：官方提示 ${Object.keys(tipsOut).length} 个英雄，摘来的技能应对 ${Object.keys(vsOut).length} 个英雄`);
 console.log(`出装：${Object.keys(buildsOut).length} 个英雄（${Object.values(buildsOut).filter((b) => b.region === 'global').length} 个美服场次太少，用全球）`);
 console.log(`对位出装：${mPairs} 对里 ${Object.values(mBuildsOut).reduce((s, x) => s + Object.keys(x.o).length, 0)} 对够局数，其中 ${mChanged} 对核心装备 / 基石 / 出门 / 召唤师和这个英雄平时明显不同`);
 let iconBytes = 0;

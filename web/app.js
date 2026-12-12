@@ -54,6 +54,8 @@ const state = {
   notes: null,                  // 对位笔记，页面画好后再加载（约 1MB）
   builds: null,                 // 出装，和笔记一起晚加载
   aiMore: {},                   // 补全的 101 打法：aiMore[对面][我]，点开哪个对面才下载哪个
+  pick: null,                   // 我已经选了的英雄 { id, t }：点开对面时置顶展开这个对位（见 pickHtml）
+  sheet: null,                  // 弹层里现在是什么：'enemy' / 'blind' / 'comp'
   openEnemy: null,              // 详情里正在看的对面英雄
 };
 
@@ -263,7 +265,8 @@ function aiHtml(n, mine, enemy) {
   const sec = (title, body) => (body ? `<details class="sub"><summary>${title}</summary>${body}</details>` : '');
   const lines = (arr, label) => arr.map(([t, s]) => `<p>${t ? `<b>${esc(label(t))}</b>` : ''}${esc(s)}</p>`).join('');
   const plain = (arr) => arr.map((s) => `<p>${esc(s)}</p>`).join('');
-  return `<div class="ai"><div class="src">101 腾讯 AI · ${n.v ? `${n.v} ${n.tier} · ` : ''}${nameOf(mine)}打${nameOf(enemy)}国服胜率 ${n.wr}%（${n.games} 局）</div>` +
+  const head = mine ? `<div class="src">101 腾讯 AI · ${n.v ? `${n.v} ${n.tier} · ` : ''}${nameOf(mine)}打${nameOf(enemy)}国服胜率 ${n.wr}%（${n.games} 局）</div>` : '';
+  return `<div class="ai">${head}` +
     (n.summary ? `<p class="sum">${esc(n.summary)}</p>` : '') +
     sec('对线', lines(n.laning, (t) => `${t} 级`)) +
     sec('技能应对', lines(n.skills, (t) => t)) +
@@ -305,7 +308,7 @@ function buildHtml(id, enemy) {
 }
 
 // 一行英雄；有出装或（传了 enemy 且）这对有笔记，就做成能点开的
-function rowHtml(r, enemy) {
+function rowHtml(r, enemy, pin = false) {
   const b = r.wr != null ? band(r.wr) : null;
   // 信息标签：只标出来，不加分
   const c = state.champs[r.id] || {};
@@ -317,9 +320,36 @@ function rowHtml(r, enemy) {
   const row = `<div class="row"><img src="${icon(r.id)}" alt=""><span class="nm">${nameOf(r.id)}${tierTag(r.tier)}${mark}${plus}</span>` +
     `<span class="wr ${b ? `c-${b.key}` : 'c-none'}">${r.wr != null ? fmt(r.wr) : '—'}</span>` +
     `<span class="g">${r.games != null && b ? `${r.games} 局 · ${b.label}` : ''}</span></div>`;
-  const build = buildHtml(r.id, enemy);
-  if (!mark && !build) return row;
-  return `<details class="nrow"><summary>${row}</summary><div class="notes">${build}${myNotesHtml(mine)}${ai ? aiHtml(ai, r.id, enemy) : ''}</div></details>`;
+  const notes = pin ? openFirst(notesHtml(r.id, enemy)) : notesHtml(r.id, enemy);
+  if (!notes) return row;
+  return `<details class="nrow${pin ? ' pin' : ''}" data-id="${r.id}"${pin ? ' open' : ''}><summary>${row}</summary><div class="notes">${notes}</div></details>`;
+}
+
+// 置顶的那一行：第一段（对线，或垫底的第一样）直接展开，少点一下
+const openFirst = (html) => html.replace('<details class="sub">', '<details class="sub" open>');
+// 一行点开后的内容：出装 → 自己的笔记 → 101 打法；没有专门打法就用垫底的（fallbackHtml）
+function notesHtml(id, enemy) {
+  const mine = enemy ? pairNotes(id, enemy) : [];
+  const ai = enemy ? aiNote(id, enemy) : null;
+  // 先选里（还没有对面）给个「我选了它」：之后点开对面，这个对位直接置顶
+  const set = !enemy && id !== getPick() ? `<button type="button" class="setpick" data-id="${id}">我选了${nameOf(id)}：之后点对面直接看这个对位</button>` : '';
+  return buildHtml(id, enemy) + myNotesHtml(mine) + (ai ? aiHtml(ai, id, enemy) : enemy ? fallbackHtml(id, enemy) : '') + set;
+}
+
+// 101 没有专门写「我打对面」时垫底，按接近程度排：
+//   1. 对面视角：101 写给对面的「对面打我」，反过来看他想怎么打我
+//   2. 对面的技能怎么应对：从别的英雄打它的打法里摘的（notes.vs），不分我拿谁
+//   3. 官方提示：对抗这个英雄的技巧（notes.tips）
+const revNote = (mine, enemy) => state.notes?.ai?.[enemy]?.[mine] || state.aiMore[mine]?.[enemy] || null;
+function fallbackHtml(mine, enemy) {
+  const rev = revNote(mine, enemy), vs = state.notes?.vs?.[enemy], tips = state.notes?.tips?.[enemy] || [];
+  if (!rev && !vs && !tips.length) return '';
+  const me = nameOf(mine), en = nameOf(enemy);
+  return `<div class="ai fb"><div class="src">101 没有专门写${me}打${en}。下面是能找到的最接近的，点开看：</div>` +
+    (rev ? `<details class="sub"><summary>对面视角：${en}打${me}</summary><p class="hint">101 写给对面的${rev.v ? `（${rev.v} ${rev.tier}）` : ''}。文字里的「你」是${en}，「对方」是你，反过来看他想怎么打你。</p>${aiHtml(rev)}</details>` : '') +
+    (vs ? `<details class="sub"><summary>${en}的技能怎么应对</summary><p class="hint">摘自 101「${nameOf(vs.from)}打${en}」（${vs.v} ${vs.tier}）。讲${en}技能的部分通用，提到的己方技能是${nameOf(vs.from)}的。</p>` +
+      vs.skills.map(([t, s]) => `<p>${t ? `<b>${esc(t)}</b>` : ''}${esc(s)}</p>`).join('') + '</details>' : '') +
+    (tips.length ? `<details class="sub"><summary>官方提示：对抗${en}</summary>${tips.map((s) => `<p>${esc(s)}</p>`).join('')}</details>` : '') + '</div>';
 }
 
 function compNote() {
@@ -327,15 +357,30 @@ function compNote() {
   return on.length ? `<div class="note">阵容开关：${on.join('、')}。合阵容的英雄（标了 + 的）排序时每合一项加 ${BONUS} 个点（半前排补前排加一半），最多加 ${BONUS_CAP} 个点；档位门槛不变，显示的胜率也不含加分。</div>` : '';
 }
 
-// 「我拿别的」：不在推荐里的英雄也能搜出来看胜率、出装、打法（先选里 enemy 为空，只看通用出装）
-const pickSearchHtml = (enemy) =>
-  `<h3>我拿别的 <small>${enemy ? '上面没有的，搜出来看胜率、出装、打法' : '上面没有的，搜出来看出装'}</small></h3>` +
-  '<input id="pq" class="cq" type="search" placeholder="搜你要拿的英雄" autocomplete="off"><div id="pres"></div>';
-function renderPickSearch(q) {
-  const enemy = state.openEnemy;
-  $('#pres').innerHTML = search(q).filter((c) => c.id !== enemy).slice(0, 6)
-    .map((c) => rowHtml({ id: c.id, tier: tierOf(c.id), ...((enemy && wrOf(c.id, enemy)) || { wr: null, games: null }) }, enemy)).join('');
+// ---------- 我选的英雄 ----------
+// 先选了英雄、对面后出：记住「我选了谁」，点开对面时把这个对位置顶展开（胜率、出装、打法），不用在列表里找。
+// 在详情顶上搜、点快选，或者在先选里点「我选了它」。记 45 分钟（一局选人到进游戏），过了自动不再置顶
+const PICK_TTL = 45 * 60 * 1000;
+const getPick = () => (state.pick && Date.now() - state.pick.t < PICK_TTL && state.champs[state.pick.id] ? state.pick.id : null);
+function setPick(id) {
+  state.pick = id ? { id, t: Date.now() } : null;
+  try { if (id) localStorage.setItem('pick', JSON.stringify(state.pick)); else localStorage.removeItem('pick'); } catch {}
 }
+function pickHtml(enemy) {
+  const id = getPick();
+  const pinned = id && id !== enemy
+    ? `<h3>你选的 <small>${enemy ? `${nameOf(id)}打${nameOf(enemy)}` : '出装'}</small><button type="button" class="unpick">清掉</button></h3>` +
+      rowHtml({ id, tier: tierOf(id), ...((enemy && wrOf(id, enemy)) || { wr: null, games: null }) }, enemy, true)
+    : '';
+  // 快选：先选顺序最前面的几个，一点就置顶，不用打字
+  const quick = id || !enemy ? '' : `<div class="quick">${blindList().filter((r) => r.id !== enemy).slice(0, 4)
+    .map((r) => `<button type="button" class="setpick" data-id="${r.id}"><img src="${icon(r.id)}" alt="">${nameOf(r.id)}</button>`).join('')}</div>`;
+  return `<div class="mypick">${pinned}` +
+    `<input id="pq" class="cq" type="search" placeholder="${id ? '换一个：搜你选的英雄' : enemy ? '已经选好了？搜你选的英雄，置顶看这个对位' : '搜别的英雄看出装'}" autocomplete="off">` +
+    `<div id="pres" class="results static"></div>${quick}</div>`;
+}
+const renderPickSearch = (q) => { $('#pres').innerHTML = resultsHtml(search(q).filter((c) => c.id !== state.openEnemy).slice(0, 6)); };
+const rerenderSheet = () => { if (state.sheet === 'enemy' && state.openEnemy) openEnemy(state.openEnemy, true); else if (state.sheet === 'blind') openBlind(); };
 
 function openEnemy(enemy, refresh = false) {
   const d = state.data[state.server];
@@ -352,33 +397,49 @@ function openEnemy(enemy, refresh = false) {
     .sort((x, y) => y.mine - x.mine || (y.wr ?? 0) - (x.wr ?? 0)) : [];
   const general = state.notes?.general?.[enemy] || [];
   const anyNotes = general.length || others.length || [...mine, ...all].some((r) => hasNote(r.id, enemy));
-  state.openEnemy = enemy;
+  state.openEnemy = enemy; state.sheet = 'enemy';
   $('#sheetBody').innerHTML =
     `<div class="head"><img src="${icon(enemy)}" alt=""><div><h2>对面 ${nameOf(enemy)}</h2><small>${d.label} · 这个英雄上单共 ${games.toLocaleString()} 局</small></div></div>` +
     (general.length ? `<h3>你的笔记 <small>对面${nameOf(enemy)}，拿谁都要注意</small></h3>${myNotesHtml(general)}` : '') +
+    pickHtml(enemy) +
     `<h3>你拿 <small>过了档位门槛，按对位胜率排${anyOn() ? '（含阵容加分）' : ''}</small></h3>` +
     (mine.length ? mine.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有够场次的对位数据。</div>') +
     `<h3>数据上也克它，但没过你的档位门槛</h3>` +
     (all.length ? all.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有。数据上占优势的英雄都已经在上面了。</div>') +
     (others.length ? `<details class="others"><summary>其他有笔记的对位（${others.length}）</summary>${others.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
-    pickSearchHtml(enemy) +
     compNote() +
     (state.builds ? `<div class="note">点任意一行看出装。有打${nameOf(enemy)}的对位出装（全球黄金+）就用对位的，跟平时不一样的地方标「换了」；没有就是不分对手的通用出装。</div>` : '') +
-    (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。</div>` : '') +
+    (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。没标的点开也有垫底的：对面视角的打法、对面技能怎么应对、官方提示。</div>` : '') +
     `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。少于 ${MIN_GAMES} 局的对位不算；其余按 ${K} 局的权重往全球胜率拉，场次少的不会因为偶然结果排到前面，主要看全球数据。</div>`;
   if (!$('#sheet').open) $('#sheet').showModal();
   if (!refresh) $('#sheet .sheet').scrollTop = 0;
   loadMore(enemy);
 }
 
-// 补全的 101 打法：一个对面一个文件，第一次点开这个对面时下载。到了以后原地刷新（已经展开了某一行就不动，免得收起来）
+// 补全的 101 打法：一个英雄一个文件（data/ai/X.json = 别人打 X 的打法），用到才下载。没有文件或断网就算了，下次再试
+const aiLoads = {};
+function loadAi(id) {
+  if (!state.notes?.more?.includes(id)) return Promise.resolve(false); // 笔记还没到就先不拉，到了会再刷新一次
+  return (aiLoads[id] ||= getJson(`data/ai/${id}.json`).then((j) => { state.aiMore[id] = j; return true; }, () => { delete aiLoads[id]; return false; }));
+}
+// 点开对面时：拉「别人打对面」（我方各行的打法）和「别人打我选的英雄」（对面视角要用）。
+// 到了以后原地刷新；已经自己展开了某一行、或者正在搜，就只更新置顶那一行，免得把展开的收起来
 async function loadMore(enemy) {
-  if (enemy in state.aiMore || !state.notes?.more?.includes(enemy)) return; // 笔记还没到就先不拉，到了会再刷新一次
-  state.aiMore[enemy] = null;
-  try { state.aiMore[enemy] = await getJson(`data/ai/${enemy}.json`); } catch { delete state.aiMore[enemy]; return; } // 没有文件或断网：下次点开再试
-  if (!$('#sheet').open || state.openEnemy !== enemy) return;
-  if ($('#pq')?.value) renderPickSearch($('#pq').value);
-  else if (!$('#sheetBody details[open]')) openEnemy(enemy, true);
+  const need = [enemy, getPick()].filter((id) => id && !(id in state.aiMore) && state.notes?.more?.includes(id));
+  if (!need.length) return;
+  await Promise.all(need.map(loadAi));
+  if (!need.some((id) => id in state.aiMore) || !$('#sheet').open || state.openEnemy !== enemy) return;
+  if ($('#sheetBody details[open]:not(.pin)') || $('#pq')?.value) {
+    const p = $('#sheetBody details.pin');
+    if (p) p.querySelector('.notes').innerHTML = openFirst(notesHtml(p.dataset.id, enemy));
+  } else openEnemy(enemy, true);
+}
+// 展开一行时：这个对位没有专门打法，就去拉「别人打这个英雄」，看有没有对面视角的
+async function fillRow(d) {
+  const id = d.dataset.id, enemy = state.openEnemy;
+  if (!enemy || aiNote(id, enemy) || revNote(id, enemy) || id in state.aiMore) return;
+  if (!(await loadAi(id))) return;
+  if (d.isConnected && state.openEnemy === enemy && revNote(id, enemy)) d.querySelector('.notes').innerHTML = notesHtml(id, enemy);
 }
 
 // 笔记晚到：正在看详情的话，原地刷新（已展开的会收起，所以只在没展开时刷新）
@@ -387,20 +448,21 @@ async function loadNotes() {
   if (builds && Object.keys(builds.b).length) state.builds = builds;
   if (notes) state.notes = notes;
   if (!notes && !builds) return;
-  if ($('#sheet').open && state.openEnemy && !$('#sheetBody details[open]') && !$('#pq')?.value) openEnemy(state.openEnemy, true);
+  if ($('#sheet').open && state.openEnemy && !$('#sheetBody details[open]:not(.pin)') && !$('#pq')?.value) openEnemy(state.openEnemy, true);
 }
 
 function openBlind() {
-  state.openEnemy = null;
+  state.openEnemy = null; state.sheet = 'blind';
   const list = blindList().slice(0, 10);
   $('#sheetBody').innerHTML =
     `<div class="head"><div><h2>先选</h2><small>${state.data[state.server].label} · 对面上单还没出</small></div></div>` +
     `<h3>顺序 <small>${anyOn() ? '先看合不合阵容，一样合的奥恩、厄加特优先，再按平均胜率' : '奥恩 → 厄加特 → 其余 4、5 档按平均胜率'}</small></h3>` +
     list.map((r) => rowHtml({ ...r, games: null })).join('') +
-    pickSearchHtml(null) +
+    (getPick() ? '' : '<h3>别的英雄</h3>') + pickHtml(null) +
     compNote() +
-    `<div class="note">平均胜率 = 对出场最多的 ${BLIND_POOL} 个上单的胜率，按它们的出场次数加权。版本强不强、被克多不多都算在里面。</div>`;
-  $('#sheet').showModal();
+    `<div class="note">平均胜率 = 对出场最多的 ${BLIND_POOL} 个上单的胜率，按它们的出场次数加权。版本强不强、被克多不多都算在里面。</div>` +
+    '<div class="note">选好了就点开那一行，点「我选了它」：之后对面出了上单，点开对面，你这个对位会置顶展开（记 45 分钟）。</div>';
+  if (!$('#sheet').open) $('#sheet').showModal();
 }
 
 // ---------- 阵容面板 ----------
@@ -424,7 +486,7 @@ function renderCompSheet() {
 }
 
 function openComp() {
-  state.openEnemy = null;
+  state.openEnemy = null; state.sheet = 'comp';
   const firstEmpty = ['ally', 'enemy'].flatMap((s) => state.comp[s].map((v, i) => (v ? null : { side: s, i }))).find(Boolean);
   state.slot = firstEmpty || { side: 'ally', i: 0 };
   $('#sheetBody').innerHTML =
@@ -499,6 +561,7 @@ async function main() {
   for (const c of champs) state.champs[c.id] = c;
   state.list = champs.map((c) => c.id);
   state.pool = pool;
+  try { state.pick = JSON.parse(localStorage.getItem('pick')); } catch {}
   loadComp();
   analyze();
   renderComp();
@@ -545,6 +608,9 @@ async function main() {
       $('#cq')?.focus();
       return;
     }
+    const sp = e.target.closest('.setpick, #pres button');
+    if (sp) { setPick(sp.dataset.id); rerenderSheet(); if (state.sheet === 'enemy') $('#sheet .sheet').scrollTop = 0; return; }
+    if (e.target.closest('.unpick')) { setPick(null); rerenderSheet(); return; }
     const hit = e.target.closest('#cres button');
     if (hit) {
       state.comp[state.slot.side][state.slot.i] = hit.dataset.id;
@@ -559,6 +625,8 @@ async function main() {
     if (e.target.id === 'cq') $('#cres').innerHTML = resultsHtml(search(e.target.value).slice(0, 8));
     if (e.target.id === 'pq') renderPickSearch(e.target.value);
   });
+  // toggle 不冒泡，用捕获
+  $('#sheetBody').addEventListener('toggle', (e) => { if (e.target.matches?.('details.nrow') && e.target.open) fillRow(e.target); }, true);
 
   $('#sheet .close').addEventListener('click', () => $('#sheet').close());
   $('#sheet').addEventListener('close', () => { state.openEnemy = null; });
