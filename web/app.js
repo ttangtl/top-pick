@@ -21,7 +21,9 @@ const BANDS = [         // 收缩后的胜率 → 对位档
   { min: -Infinity, key: 'worse', label: '被克' },
 ];
 const GATE = { 5: -Infinity, 4: 46, 3: 48.5, 2: 51.5 };
-const GRID_SIZE = 40;   // 网格里放出场最多的 40 个上单
+const GRID_SIZE = 40;   // 首页第一段放出场最多的 40 个上单，其余全部放在第二段
+const SHOW = 15;        // 详情里「你拿」直接显示的个数，其余的收在「再看」里
+const FEW = 8;          // 本服过门槛的不到这么多，就把按全球数据推荐的直接展开
 const BLIND_POOL = 30;  // 先选备选：按出场最多的 30 个上单加权算平均胜率
 
 // 阵容开关。合一个开关加 3 个点（Terry 选的「大」），最多加 6 个点；只影响排序，不放宽档位门槛。
@@ -96,6 +98,13 @@ function wrOf(a, b) {
   const e = state.data[state.server].m[a]?.[b];
   if (!e || e[1] < MIN_GAMES) return null;
   return { wr: shrink(e[0], e[1], priorOf(a, b)), games: e[1] };
+}
+// 本服不够场次时退到全球黄金+（glob: true，界面上写「全球」）。先选排序和本服推荐不用它，免得冷门英雄混进去
+function wrAny(a, b) {
+  const r = wrOf(a, b);
+  if (r) return r;
+  const e = state.global?.[a]?.[b];
+  return e && e[1] >= MIN_GAMES ? { wr: shrink(e[0], e[1]), games: e[1], glob: true } : null;
 }
 
 // ---------- 阵容 ----------
@@ -178,15 +187,20 @@ function myPicks(enemy, useComp = true) {
   return out.sort((x, y) => y.score - x.score || y.tier - x.tier);
 }
 
-function allCounters(enemy) {
+// 本服这个对位不够场次、只能看全球数据的。本服推荐已经够多时只要占优势的，不够多时过门槛的都要
+function globalPicks(enemy, few, useComp = true) {
   const out = [];
-  for (const id of state.list) {
-    if (id === enemy) continue;
-    const r = wrOf(id, enemy);
-    if (r) out.push({ id, tier: tierOf(id), ...r });
+  for (const [id, tier] of Object.entries(state.pool.tiers)) {
+    if (id === enemy || !(tier in GATE)) continue;
+    const r = wrAny(id, enemy);
+    if (!r?.glob || r.wr < (few ? GATE[tier] : BANDS[1].min)) continue;
+    const b = useComp ? bonusOf(id) : { bonus: 0, reasons: [] };
+    out.push({ id, tier, ...r, ...b, score: r.wr + b.bonus });
   }
-  return out.sort((x, y) => y.wr - x.wr);
+  return out.sort((x, y) => y.score - x.score || y.tier - x.tier);
 }
+// 首页格子里写的那一个：本服有就用本服的，没有才用全球的
+const topPick = (enemy, useComp = true) => myPicks(enemy, useComp)[0] || globalPicks(enemy, true, useComp)[0];
 
 function blindList() {
   const d = state.data[state.server];
@@ -220,14 +234,17 @@ function blindList() {
 // ---------- 画界面 ----------
 function renderGrid() {
   const d = state.data[state.server];
-  const enemies = d.order.slice(0, GRID_SIZE);
   const comp = anyOn();
-  $('#grid').innerHTML = enemies.map((e) => {
-    const top = myPicks(e)[0];
-    const changed = comp && top && myPicks(e, false)[0]?.id !== top.id;
-    const pick = top ? `<span class="pick c-${band(top.wr).key}">${nameOf(top.id)}</span>` : '<span class="pick c-none">—</span>';
+  const cell = (e) => {
+    const top = topPick(e);
+    const changed = comp && top && topPick(e, false)?.id !== top.id;
+    const pick = top ? `<span class="pick c-${band(top.wr).key}${top.glob ? ' glob' : ''}">${nameOf(top.id)}</span>` : '<span class="pick c-none">—</span>';
     return `<button class="cell${changed ? ' changed' : ''}" data-id="${e}" type="button"><img src="${icon(e)}" alt="" loading="lazy"><span class="en">${nameOf(e)}</span>${pick}</button>`;
-  }).join('');
+  };
+  // 第一段是常见的，选人时扫一眼；第二段是其余全部，也按出场次数排
+  const rest = d.order.slice(GRID_SIZE);
+  $('#grid').innerHTML = d.order.slice(0, GRID_SIZE).map(cell).join('') +
+    `<h3 class="gridh">其余 ${rest.length} 个 <small>越往下越少见，斜体的推荐来自全球数据</small></h3>` + rest.map(cell).join('');
 }
 
 function renderBlind() {
@@ -319,7 +336,7 @@ function rowHtml(r, enemy, pin = false) {
   const mark = mine.length ? '<span class="nt mine">笔记</span>' : ai ? '<span class="nt">101</span>' : '';
   const row = `<div class="row"><img src="${icon(r.id)}" alt=""><span class="nm">${nameOf(r.id)}${tierTag(r.tier)}${mark}${plus}</span>` +
     `<span class="wr ${b ? `c-${b.key}` : 'c-none'}">${r.wr != null ? fmt(r.wr) : '—'}</span>` +
-    `<span class="g">${r.games != null && b ? `${r.games} 局 · ${b.label}` : ''}</span></div>`;
+    `<span class="g">${r.games != null && b ? `${r.glob ? '全球 ' : ''}${r.games} 局 · ${b.label}` : ''}</span></div>`;
   const notes = pin ? openFirst(notesHtml(r.id, enemy)) : notesHtml(r.id, enemy);
   if (!notes) return row;
   return `<details class="nrow${pin ? ' pin' : ''}" data-id="${r.id}"${pin ? ' open' : ''}><summary>${row}</summary><div class="notes">${notes}</div></details>`;
@@ -370,7 +387,7 @@ function pickHtml(enemy) {
   const id = getPick();
   const pinned = id && id !== enemy
     ? `<h3>你选的 <small>${enemy ? `${nameOf(id)}打${nameOf(enemy)}` : '出装'}</small><button type="button" class="unpick">清掉</button></h3>` +
-      rowHtml({ id, tier: tierOf(id), ...((enemy && wrOf(id, enemy)) || { wr: null, games: null }) }, enemy, true)
+      rowHtml({ id, tier: tierOf(id), ...((enemy && wrAny(id, enemy)) || { wr: null, games: null }) }, enemy, true)
     : '';
   // 快选：先选顺序最前面的几个，一点就置顶，不用打字
   const quick = id || !enemy ? '' : `<div class="quick">${blindList().filter((r) => r.id !== enemy).slice(0, 4)
@@ -385,32 +402,32 @@ const rerenderSheet = () => { if (state.sheet === 'enemy' && state.openEnemy) op
 function openEnemy(enemy, refresh = false) {
   const d = state.data[state.server];
   const minePicks = myPicks(enemy);
-  const mine = minePicks.slice(0, 8);
-  // 池子就是全部英雄，「没过门槛」那一列只列被档位门槛挡掉的，免得和上面重复
-  const shown = new Set(minePicks.map((r) => r.id));
-  const all = allCounters(enemy).filter((r) => !shown.has(r.id) && r.wr >= BANDS[1].min).slice(0, 6);
+  const few = minePicks.length < FEW;
+  const mine = minePicks.slice(0, SHOW), moreMine = minePicks.slice(SHOW);
+  const glob = globalPicks(enemy, few);
+  const good = (list) => list.filter((r) => r.wr >= BANDS[1].min).length;
   const games = d.games[enemy] || 0;
-  // 上面两列没列到、但有笔记的对位（比如先选拿了奥恩，对面后出），收在最下面
-  const listed = new Set([...mine, ...all].map((r) => r.id));
+  // 上面没列到（没过门槛）、但有笔记的对位，收在最下面
+  const listed = new Set([...minePicks, ...glob].map((r) => r.id));
   const others = state.notes ? state.list.filter((id) => id !== enemy && !listed.has(id) && hasMainNote(id, enemy))
-    .map((id) => ({ id, tier: tierOf(id), mine: pairNotes(id, enemy).length, ...(wrOf(id, enemy) || { wr: null, games: null }) }))
+    .map((id) => ({ id, tier: tierOf(id), mine: pairNotes(id, enemy).length, ...(wrAny(id, enemy) || { wr: null, games: null }) }))
     .sort((x, y) => y.mine - x.mine || (y.wr ?? 0) - (x.wr ?? 0)) : [];
   const general = state.notes?.general?.[enemy] || [];
-  const anyNotes = general.length || others.length || [...mine, ...all].some((r) => hasNote(r.id, enemy));
+  const anyNotes = general.length || others.length || [...minePicks, ...glob].some((r) => hasNote(r.id, enemy));
   state.openEnemy = enemy; state.sheet = 'enemy';
   $('#sheetBody').innerHTML =
     `<div class="head"><img src="${icon(enemy)}" alt=""><div><h2>对面 ${nameOf(enemy)}</h2><small>${d.label} · 这个英雄上单共 ${games.toLocaleString()} 局</small></div></div>` +
     (general.length ? `<h3>你的笔记 <small>对面${nameOf(enemy)}，拿谁都要注意</small></h3>${myNotesHtml(general)}` : '') +
     pickHtml(enemy) +
-    `<h3>你拿 <small>过了档位门槛，按对位胜率排${anyOn() ? '（含阵容加分）' : ''}</small></h3>` +
-    (mine.length ? mine.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有够场次的对位数据。</div>') +
-    `<h3>数据上也克它，但没过你的档位门槛</h3>` +
-    (all.length ? all.map((r) => rowHtml(r, enemy)).join('') : '<div class="empty">没有。数据上占优势的英雄都已经在上面了。</div>') +
+    `<h3>你拿 <small>${minePicks.length ? `过了档位门槛的 ${minePicks.length} 个，其中占优势的 ${good(minePicks)} 个，` : ''}按对位胜率排${anyOn() ? '（含阵容加分）' : ''}</small></h3>` +
+    (mine.length ? mine.map((r) => rowHtml(r, enemy)).join('') : `<div class="empty">${d.label}这个对面的局数不够。${glob.length ? '先看下面按全球数据推荐的。' : '全球也没有，按先选来：奥恩、厄加特。'}</div>`) +
+    (moreMine.length ? `<details class="others"><summary>再看 ${moreMine.length} 个${good(moreMine) ? `（还有 ${good(moreMine)} 个占优势）` : '（五五开上下）'}</summary>${moreMine.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
+    (glob.length ? `<details class="others"${few ? ' open data-auto' : ''}><summary>${d.label}局数不够，按全球数据${few ? '推荐' : '占优势'}的（${glob.length}）</summary>${glob.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
     (others.length ? `<details class="others"><summary>其他有笔记的对位（${others.length}）</summary>${others.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
     compNote() +
     (state.builds ? `<div class="note">点任意一行看出装。有打${nameOf(enemy)}的对位出装（全球黄金+）就用对位的，跟平时不一样的地方标「换了」；没有就是不分对手的通用出装。</div>` : '') +
     (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。没标的点开也有垫底的：对面视角的打法、对面技能怎么应对、官方提示。</div>` : '') +
-    `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。少于 ${MIN_GAMES} 局的对位不算；其余按 ${K} 局的权重往全球胜率拉，场次少的不会因为偶然结果排到前面，主要看全球数据。</div>`;
+    `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。${d.label}少于 ${MIN_GAMES} 局的对位改看全球数据（标「全球」），全球也不够的不列；其余按 ${K} 局的权重往全球胜率拉，场次少的不会因为偶然结果排到前面，主要看全球数据。</div>`;
   if (!$('#sheet').open) $('#sheet').showModal();
   if (!refresh) $('#sheet .sheet').scrollTop = 0;
   loadMore(enemy);
@@ -429,7 +446,7 @@ async function loadMore(enemy) {
   if (!need.length) return;
   await Promise.all(need.map(loadAi));
   if (!need.some((id) => id in state.aiMore) || !$('#sheet').open || state.openEnemy !== enemy) return;
-  if ($('#sheetBody details[open]:not(.pin)') || $('#pq')?.value) {
+  if ($('#sheetBody details[open]:not(.pin):not([data-auto])') || $('#pq')?.value) {
     const p = $('#sheetBody details.pin');
     if (p) p.querySelector('.notes').innerHTML = openFirst(notesHtml(p.dataset.id, enemy));
   } else openEnemy(enemy, true);
@@ -448,7 +465,7 @@ async function loadNotes() {
   if (builds && Object.keys(builds.b).length) state.builds = builds;
   if (notes) state.notes = notes;
   if (!notes && !builds) return;
-  if ($('#sheet').open && state.openEnemy && !$('#sheetBody details[open]:not(.pin)') && !$('#pq')?.value) openEnemy(state.openEnemy, true);
+  if ($('#sheet').open && state.openEnemy && !$('#sheetBody details[open]:not(.pin):not([data-auto])') && !$('#pq')?.value) openEnemy(state.openEnemy, true);
 }
 
 function openBlind() {
@@ -530,7 +547,7 @@ function renderResults() {
 
 function renderFoot() {
   const d = state.data[state.server];
-  $('#foot').innerHTML = `数据：${d.source}，${d.fetched} 拉取。<br>网格是这个服上单出场最多的 ${GRID_SIZE} 个，按出场次数排；其余的在上面搜。格子带亮边的，是阵容开关把推荐换了人。`;
+  $('#foot').innerHTML = `数据：${d.source}，${d.fetched} 拉取。<br>第一段是这个服上单出场最多的 ${GRID_SIZE} 个，第二段是其余全部英雄，都按出场次数排。写「—」的是本服和全球都没有够场次的数据。格子带亮边的，是阵容开关把推荐换了人。`;
 }
 
 // ---------- 切服 ----------
