@@ -183,8 +183,33 @@ const DD = `https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/zh_CN`;
 const ddItems = (await getJson(`${DD}/item.json`)).data;
 const ddRunes = await getJson(`${DD}/runesReforged.json`);
 const ddSpells = (await getJson(`${DD}/summoner.json`)).data;
+// 按对面阵容推荐出装用的装备标签（只标召唤师峡谷能买的成装和鞋），从属性和中文描述里认，换版本自动跟着变。
+// 属性：ad ap crit armor mr；效果：wound 重伤、antiAuto 克普攻、antiTank 打坦克、tenacity 韧性；
+// g:xxx = 同组只能出一件（日炎和璀璨回响都是「献祭」，等等），推荐时不能凑在一起
+function itemFx(it) {
+  const boots = (it.tags || []).includes('Boots');
+  if (!it.maps?.['11'] || !it.gold?.purchasable || (it.gold.total < 2000 && !(boots && it.gold.total >= 900)) || (!boots && it.into?.length)) return null;
+  const d = it.description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), st = it.stats || {}, has = (re) => re.test(d);
+  const fx = [];
+  if (boots) fx.push('boots');
+  if (st.FlatPhysicalDamageMod) fx.push('ad');
+  if (st.FlatMagicDamageMod) fx.push('ap');
+  if (st.FlatCritChanceMod || has(/\d+% 暴击几率/)) fx.push('crit');
+  if (st.FlatArmorMod) fx.push('armor');
+  if (st.FlatSpellBlockMod) fx.push('mr');
+  if (has(/重伤/)) fx.push('wound');
+  if (has(/暴击的伤害降低|敌方英雄的 攻击速度 降低|被一次攻击命中后|攻击伤害降低/)) fx.push('antiAuto');
+  const armorPen = has(/\d+% 护甲穿透|护甲降低/), magicPen = has(/[34]0% 法术穿透|魔法抗性削减/);
+  if (armorPen || magicPen || has(/敌人当前生命值|当前生命值的 ?额外物理伤害|最大生命值的魔法伤害/)) fx.push('antiTank');
+  if (has(/\d+% 韧性/)) fx.push('tenacity');
+  if (armorPen) fx.push('g:lastwhisper');
+  if (magicPen) fx.push('g:blight');
+  for (const [k, re] of [['immolate', /献祭/], ['lifeline', /救主灵刃/], ['spellblade', /咒刃/], ['hydra', /顺劈/], ['annul', /废除/], ['mana', /法力流/]]) if (has(re)) fx.push(`g:${k}`);
+  return fx.join(' ') || null;
+}
 const names = {
   items: Object.fromEntries(Object.entries(ddItems).map(([id, it]) => [id, it.name])),
+  itemFx: Object.fromEntries(Object.entries(ddItems).filter(([id]) => Number(id) < 10000).map(([id, it]) => [id, itemFx(it)]).filter(([, fx]) => fx)),
   styles: Object.fromEntries(ddRunes.map((s) => [s.id, s.name])),
   runes: Object.fromEntries(ddRunes.flatMap((s) => s.slots.flatMap((sl) => sl.runes.map((r) => [r.id, r.name])))),
   // 每个符文在哪个系、第几行。U.GG 给的 6 个符文除了基石在最前，其余是乱序的（主系副系混着），build 时靠这个排回游戏里的顺序

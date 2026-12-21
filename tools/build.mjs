@@ -60,6 +60,8 @@ function traitsOf(id) {
   set('antiDive', level('抗突进', id));
   set('antiAuto', level('克普攻', id));
   set('auto', level('普攻型', id));
+  set('heal', level('回血', id)); // 这两个只用在按阵容推荐出装，不影响推荐谁
+  set('cc', level('控制', id));
   // 下面两个只在详情里标出来，不加分
   set('shred', level('破甲', id)); // 技能能削抗性，帮队友打坦克
   set('wall', level('挡飞行道具', id)); // 风墙这类，挡远程普攻和技能弹道
@@ -124,6 +126,8 @@ const glob = ugg.global ? matrixFromUgg('global') : {};
 let buildSrc = null;
 try { buildSrc = await readJson('data/raw/builds.json'); } catch { console.warn('没有 data/raw/builds.json，先跑 node tools/fetch-data.mjs；这次不带出装'); }
 const buildsOut = {};
+const compOut = {}; // compOut[我] = 按对面阵容换出装用的数据，见下面「按阵容」
+let fxOut = {};     // 装备中文名 → 效果标签（fetch-data.mjs 的 itemFx）
 const mBuildsOut = {}; // mBuildsOut[我][对手] = { g: 核心局数, patch, 和通用不一样的字段…, d: '明显不同的字段' }
 let mPairs = 0, mChanged = 0;
 if (buildSrc) {
@@ -161,7 +165,9 @@ if (buildSrc) {
   // 某一项场次不到 FIELD_MIN 就用平时的。d 记明显不同的项（核心装备换了、基石换了、出门 / 召唤师换了），网页标出来；
   // 只是顺序、小符文、后面几件不同的，照样换成对位的，但不标
   // 输出 mBuildsOut[我] = { base: 平时那套, o: { 对手: { g: 核心局数, patch, 跟平时不一样的项…, d } } }
+  // 第 4～6 件不在这里比：对位文件里那一项其实是不分对手的通用数据（2026-12-19 查，局数比对位总局数还多）
   const FIELD_MIN = 100, MIN_PAIRS = 5;
+  fxOut = Object.fromEntries(Object.entries(buildSrc.names.itemFx || {}).filter(([i]) => Number(i) < 10000).map(([i, fx]) => [items[i], fx])); // 五位以上的 ID 是别的模式的同名装备
   let mSrc = null;
   try { mSrc = await readJson('data/raw/matchup_builds.json'); } catch { console.warn('没有 data/raw/matchup_builds.json，这次不带对位出装'); }
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -169,7 +175,6 @@ if (buildSrc) {
   // 每项：games 用哪一项的场次判断够不够；big 判断算不算「明显不同」
   const FIELDS = {
     core: { big: (a, b) => !sameSet(a?.items, b?.items) },
-    later: { games: 'core' },
     runes: { big: (a, b) => a?.perks[0] !== b?.perks[0] },
     shards: {},
     start: { big: (a, b) => !sameSet(a, b) },
@@ -185,6 +190,23 @@ if (buildSrc) {
     mPairs += Object.keys(opps).length;
     if (!rows.length) continue;
     const enough = (mb, f) => (mb[FIELDS[f].games || f]?.games || 0) >= FIELD_MIN && mb[f] != null;
+    // 按阵容：从这个英雄打各个上单的对位出装里归纳。伤害类型按对面上单算，是真实出装，不是推的
+    //   ad / ap：打物理 / 魔法上单时最常出的核心三件，n/of = 多少个对位里有多少个这么出。
+    //     里面要真有护甲 / 魔抗才算（石头人打魔法上单常出全法强，那是打脆皮，不是因为对面魔法多）
+    //   tank：打硬前排时换了基石的话，最常带的整套符文
+    const group = (f, test, attr) => {
+      const hit = rows.filter(([opp, mb]) => enough(mb, f) && test(traitsOf(opp))), votes = {};
+      for (const [, , w] of hit) { const k = JSON.stringify(f === 'core' ? w.core.items : w.runes); (votes[k] ||= [0, f === 'core' ? w.core.items : w.runes])[0]++; }
+      const t = Object.values(votes).filter(([, v]) => !attr || v.some((i) => (fxOut[i] || '').split(' ').includes(attr))).sort((x, y) => y[0] - x[0])[0];
+      return t && hit.length >= 4 && t[0] / hit.length >= (attr ? 0.3 : 0.75) ? { v: t[1], n: t[0], of: hit.length } : undefined;
+    };
+    const seen = {}; // 这个英雄真实会出的成装：各个对位的核心 + 通用第 4～6 件，按出现多少排
+    for (const [, mb, w] of rows) for (const i of w.core?.items || []) seen[i] = (seen[i] || 0) + 1;
+    for (const src of [raw, raw.ref]) (src ? toWeb(src).later.flat() : []).forEach((i) => { seen[i] = (seen[i] || 0) + 1; });
+    compOut[me] = {
+      ad: group('core', (t) => t.dmg === 'AD', 'armor'), ap: group('core', (t) => t.dmg === 'AP', 'mr'), tank: group('runes', (t) => t.front === 1),
+      pool: Object.entries(seen).sort((x, y) => y[1] - x[1]).map(([i]) => i),
+    };
     const base = {};
     for (const f of Object.keys(FIELDS)) {
       const votes = {};
@@ -289,7 +311,7 @@ await writeFile(join(WEB, 'data', 'global.json'), JSON.stringify({
   source: `U.GG 全球黄金+，${ugg.patches.join(' + ').replace(/_/g, '.')}`, m: glob,
 }));
 await writeFile(join(WEB, 'data', 'builds.json'), JSON.stringify({
-  source: buildSrc ? 'U.GG 上单黄金+' : '', fetched: buildSrc?.fetched || '', b: buildsOut, m: mBuildsOut,
+  source: buildSrc ? 'U.GG 上单黄金+' : '', fetched: buildSrc?.fetched || '', b: buildsOut, m: mBuildsOut, c: compOut, fx: fxOut,
 }));
 await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
   general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,

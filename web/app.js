@@ -44,6 +44,9 @@ const TOGGLES = [
   { key: 'enemyTank', side: 'enemy', label: '很肉', reason: '克坦克', fit: has('antiTank') },
   { key: 'enemyDive', side: 'enemy', label: '突进多', reason: '抗突进', fit: has('antiDive') },
   { key: 'enemyAuto', side: 'enemy', label: '普攻多', reason: '克普攻', fit: has('antiAuto') },
+  // buildOnly：只影响按阵容推荐出装，不影响推荐谁
+  { key: 'enemyHeal', side: 'enemy', label: '回血多', buildOnly: true },
+  { key: 'enemyCC', side: 'enemy', label: '控制多', buildOnly: true },
 ];
 
 const $ = (s) => document.querySelector(s);
@@ -109,13 +112,13 @@ function wrAny(a, b) {
 
 // ---------- 阵容 ----------
 const isOn = (key) => (key in state.override ? state.override[key] : state.auto.on.has(key));
-const anyOn = () => TOGGLES.some((t) => isOn(t.key));
+const anyOn = () => TOGGLES.some((t) => !t.buildOnly && isOn(t.key));
 
 function bonusOf(id) {
   const c = state.champs[id];
   let total = 0; const reasons = [];
   for (const t of TOGGLES) {
-    if (!isOn(t.key)) continue;
+    if (t.buildOnly || !isOn(t.key)) continue;
     const w = t.fit(c);
     if (w > 0) { total += w * BONUS; reasons.push(w < 1 ? `${t.reason}（半）` : t.reason); }
   }
@@ -146,12 +149,15 @@ function analyze() {
     const n = enemies.length, a = count(enemies, ad), p = count(enemies, ap), dmg = a + p;
     const front = count(enemies, (c) => c.front || 0), dive = count(enemies, (c) => c.dive || 0);
     const autos = count(enemies, (c) => c.auto || 0);
-    notes.enemy = `对面 ${n} 人：伤害里物理占 ${dmg ? Math.round((100 * a) / dmg) : 0}%，前排 ${front}，突进 ${dive}，靠普攻 ${autos}`;
+    const heal = count(enemies, (c) => c.heal || 0), cc = count(enemies, (c) => c.cc || 0);
+    notes.enemy = `对面 ${n} 人：伤害里物理占 ${dmg ? Math.round((100 * a) / dmg) : 0}%，前排 ${front}，突进 ${dive}，靠普攻 ${autos}，回血 ${heal}，控制 ${cc}`;
     if (autos >= 3) on.add('enemyAuto');
     if (dmg > 0 && a / dmg >= 0.75) on.add('enemyAD');
     if (dmg > 0 && p / dmg >= 0.6) on.add('enemyAP');
     if (front >= 2) on.add('enemyTank');
     if (dive >= 2) on.add('enemyDive');
+    if (heal >= 2) on.add('enemyHeal');
+    if (cc >= 3) on.add('enemyCC');
   }
   state.auto = { on, notes };
 }
@@ -321,7 +327,80 @@ function buildHtml(id, enemy) {
     line('召唤师', b.spells?.join(' + '), 'spells', usual.spells?.join(' + ')) +
     line('出门', b.start?.join(' + '), 'start', usual.start?.join(' + ')) +
     line('核心', b.core?.items.join(' → '), 'core', usual.core?.items.join(' → ')) +
-    line('后面', later) + '</div>';
+    line(m ? '后面*' : '后面', later) + (m ? '<div class="src">* 第 4～6 件没有分对手的数据，是通用的</div>' : '') +
+    compBuildHtml(id, enemy, b) + '</div>';
+}
+
+// ---------- 按对面阵容调整出装 ----------
+// 依据阵容开关（填了对面 3 人以上自动判断，也可以手点）。两种来源，界面上分开写：
+//   真实出装：这个英雄打物理 / 魔法上单时最常出的核心、打坦克上单时最常带的符文（builds.json 的 c，build.mjs 归纳）
+//   按效果推的：重伤、克普攻、穿透、韧性，按装备效果标签（builds.json 的 fx）从他平时会出的装备里挑，没有才给同类型的
+// 天赋主要看对线，不看另外四个人，所以只在「很肉」和「控制多」时提
+function compAdvice(id, enemy, b) {
+  const FX = state.builds?.fx || {}, c = state.builds?.c?.[id] || {}, core = b.core?.items || [];
+  const on = (k) => isOn(k), fx = (i) => (FX[i] || '').split(' '), is = (i, k) => fx(i).includes(k);
+  const groups = (i) => fx(i).filter((x) => x.startsWith('g:'));
+  const clash = (i, list) => list.includes(i) || list.some((j) => (is(i, 'boots') && is(j, 'boots')) || groups(i).some((g) => is(j, g)));
+  if (!TOGGLES.some((t) => t.side === 'enemy' && isOn(t.key)) || !core.length) return null;
+  const out = { core: null, coreWhy: '', add: [], have: [], runes: [] };
+
+  // 核心：阵容偏物理 / 魔法时，第一件大件照对线出，其余换成打这种伤害时的真实核心。
+  // 对线第一件是纯输出、换过去又是另一种打法的（石头人法强 ↔ 坦克），就整套换，不混着出
+  const side = on('enemyAD') !== on('enemyAP') ? (on('enemyAD') ? 'ad' : 'ap') : null, want = side && c[side];
+  let now = [...core];
+  if (want) {
+    const lane1 = enemy && core.find((i) => !is(i, 'boots'));
+    const first = lane1 && (want.v.includes(lane1) || is(lane1, 'armor') || is(lane1, 'mr')) ? lane1 : null, next = first ? [first] : [];
+    for (const i of [...want.v, ...core]) if (next.length < 3 && !clash(i, next)) next.push(i);
+    if (next.length === 3 && [...next].sort().join() !== [...core].sort().join()) {
+      now = next; out.core = next;
+      out.coreWhy = `对面${side === 'ad' ? '物理' : '魔法'}多：${first ? '第一件照对线出，后面' : '整套'}换成打${side === 'ad' ? '物理' : '魔法'}上单时的出法（${want.of} 个对位里 ${want.n} 个这么出）`;
+    }
+  }
+  const pool = [...new Set([...(c.pool || []), ...(b.later || []).flat()])];
+  // 控制多、对面又不是物理多：平时也会出水银之靴的就换鞋
+  if (on('enemyCC') && side !== 'ad') {
+    const boots = pool.find((i) => is(i, 'boots') && is(i, 'tenacity')), k = now.findIndex((i) => is(i, 'boots'));
+    if (boots && k >= 0 && now[k] !== boots) { now[k] = boots; out.core = [...now]; out.coreWhy += `${out.coreWhy ? '；' : ''}控制多：鞋换成${boots}`; }
+  }
+
+  // 后面几件：每个威胁最多补一件，已经有了就不重复，同组的不凑一起
+  const all = [...now, ...pool.filter((i) => !is(i, 'boots'))];
+  const num = (k) => core.filter((i) => is(i, k)).length;
+  const style = num('crit') >= 2 ? 'crit' : num('ad') + num('ap') === 0 ? 'armor' : num('ap') > num('ad') ? 'ap' : 'ad';
+  const tanky = core.filter((i) => (is(i, 'armor') || is(i, 'mr')) && !is(i, 'ad') && !is(i, 'ap') && !is(i, 'boots')).length >= 2;
+  const type = tanky ? 'armor' : style;
+  const need = (key, effect, why, { fallback = false } = {}) => {
+    if (!on(key)) return;
+    const have = [...now, ...out.add.map((x) => x.item)];
+    const got = have.find((i) => is(i, effect) && !is(i, 'boots'));
+    if (got) { const a = out.add.find((x) => x.item === got); if (a) a.why += `、${why}`; else out.have.push({ item: got, why }); return; }
+    let item = all.find((i) => is(i, effect) && !is(i, 'boots') && !clash(i, have)), usual = true;
+    if (!item && fallback) {
+      const fits = (i) => is(i, effect) && !is(i, 'boots') && !clash(i, have) && is(i, type) && (type === 'crit' || !is(i, 'crit')) && (type !== 'armor' || !is(i, 'ad'));
+      item = Object.keys(FX).find(fits); usual = false;
+    }
+    if (item) out.add.push({ item, why, usual });
+  };
+  need('enemyHeal', 'wound', '重伤压回血', { fallback: true });
+  if (type !== 'armor') need('enemyTank', 'antiTank', '打前排', { fallback: true });
+  need('enemyAuto', 'antiAuto', '克普攻', { fallback: type === 'armor' });
+  if (side) need(side === 'ad' ? 'enemyAD' : 'enemyAP', side === 'ad' ? 'armor' : 'mr', side === 'ad' ? '护甲' : '魔抗');
+
+  if (on('enemyTank') && c.tank && c.tank.v.perks[0] !== b.runes?.perks[0]) out.runes.push(`对面前排多：可以换成打坦克上单时的 ${c.tank.v.primary}：${c.tank.v.perks.slice(0, 4).join('、')}　${c.tank.v.sub}：${c.tank.v.perks.slice(4).join('、')}（${c.tank.of} 个对位里 ${c.tank.n} 个这么带）。对线难打就别换`);
+  if (on('enemyCC') && !(b.shards || [])[2]?.includes('韧性')) out.runes.push('控制多：最后一格碎片可以换成韧性和减速抗性');
+  return out;
+}
+function compBuildHtml(id, enemy, b) {
+  const a = compAdvice(id, enemy, b);
+  if (!a) return state.comp.enemy.filter(Boolean).length >= 3 ? '<div class="src">对面阵容没有特别偏的地方，照上面的出。</div>' : '';
+  const tags = TOGGLES.filter((t) => t.side === 'enemy' && isOn(t.key) && t.key !== 'enemyDive').map((t) => t.label);
+  if (!tags.length) return '';
+  const rows = (a.core ? `<p><b>核心</b>${esc(a.core.join(' → '))}<small>${esc(a.coreWhy)}</small></p>` : '<p><b>核心</b>不用改，照上面的出</p>') +
+    (a.add.length ? `<p><b>后面补</b>${a.add.map((x) => `${esc(x.item)}<i>${esc(x.why)}${x.usual ? '' : '，平时不常出'}</i>`).join('　')}</p>` : '') +
+    (a.have.length ? `<p><b>已经有</b>${a.have.map((x) => `${esc(x.item)}<i>${esc(x.why)}</i>`).join('　')}</p>` : '') +
+    `<p><b>天赋</b>${a.runes.length ? esc(a.runes.join('；')) : '照对线的带，不用因为阵容改'}</p>`;
+  return `<div class="cb"><div class="cbh">按对面阵容：${tags.join('、')}</div>${rows}</div>`;
 }
 
 // 一行英雄；有出装或（传了 enemy 且）这对有笔记，就做成能点开的
@@ -370,7 +449,7 @@ function fallbackHtml(mine, enemy) {
 }
 
 function compNote() {
-  const on = TOGGLES.filter((t) => isOn(t.key)).map((t) => t.label);
+  const on = TOGGLES.filter((t) => !t.buildOnly && isOn(t.key)).map((t) => t.label);
   return on.length ? `<div class="note">阵容开关：${on.join('、')}。合阵容的英雄（标了 + 的）排序时每合一项加 ${BONUS} 个点（半前排补前排加一半），最多加 ${BONUS_CAP} 个点；档位门槛不变，显示的胜率也不含加分。</div>` : '';
 }
 
@@ -425,7 +504,7 @@ function openEnemy(enemy, refresh = false) {
     (glob.length ? `<details class="others"${few ? ' open data-auto' : ''}><summary>${d.label}局数不够，按全球数据${few ? '推荐' : '占优势'}的（${glob.length}）</summary>${glob.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
     (others.length ? `<details class="others"><summary>其他有笔记的对位（${others.length}）</summary>${others.map((r) => rowHtml(r, enemy)).join('')}</details>` : '') +
     compNote() +
-    (state.builds ? `<div class="note">点任意一行看出装。有打${nameOf(enemy)}的对位出装（全球黄金+）就用对位的，跟平时不一样的地方标「换了」；没有就是不分对手的通用出装。</div>` : '') +
+    (state.builds ? `<div class="note">点任意一行看出装。有打${nameOf(enemy)}的对位出装（全球黄金+）就用对位的，跟平时不一样的地方标「换了」；没有就是不分对手的通用出装。填了对面阵容（3 人以上）或点了「对面」的开关，出装下面会多一块按阵容怎么改。</div>` : '') +
     (anyNotes ? `<div class="note">标了「笔记」「101」的点开看对位打法。「笔记」是你自己的；「101」是腾讯 AI 写的（${state.notes.aiSource}），质量参差，只当参考。没标的点开也有垫底的：对面视角的打法、对面技能怎么应对、官方提示。</div>` : '') +
     `<div class="note">胜率是你的英雄打 ${nameOf(enemy)} 的胜率。${d.label}少于 ${MIN_GAMES} 局的对位改看全球数据（标「全球」），全球也不够的不列；其余按 ${K} 局的权重往全球胜率拉，场次少的不会因为偶然结果排到前面，主要看全球数据。</div>`;
   if (!$('#sheet').open) $('#sheet').showModal();
@@ -646,7 +725,7 @@ async function main() {
   $('#sheetBody').addEventListener('toggle', (e) => { if (e.target.matches?.('details.nrow') && e.target.open) fillRow(e.target); }, true);
 
   $('#sheet .close').addEventListener('click', () => $('#sheet').close());
-  $('#sheet').addEventListener('close', () => { state.openEnemy = null; });
+  $('#sheet').addEventListener('close', () => { if (!$('#sheet').open) state.openEnemy = null; }); // 关闭事件是延后来的，这时可能已经又打开了
   $('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) $('#sheet').close(); });
 
   loadNotes(); // 不等它：速查表先能用，笔记是选完人才看的

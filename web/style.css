@@ -90,6 +90,10 @@ h1 { font-size: 17px; margin: 0; letter-spacing: 1px; }
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   padding: 6px 2px 5px; cursor: pointer; min-width: 0;
 }
+.cb { margin: 8px 0 4px; padding: 4px 10px 6px; border: 1px solid var(--accent); border-radius: 8px; }
+.cbh { font-size: 13px; font-weight: 600; color: var(--accent); margin: 2px 0; }
+.cb small { display: block; font-size: 11px; color: var(--dim); }
+.cb i { font-style: normal; font-size: 11px; color: var(--dim); margin-left: 3px; }
 .gridh { grid-column: 1 / -1; margin: 12px 2px 2px; }
 .cell .pick.glob { font-style: italic; font-weight: 500; }
 .cell.changed { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

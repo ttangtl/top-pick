@@ -41,5 +41,10 @@
 
   "全图支援": ["TwistedFate", "Shen", "Galio", "Pantheon", "Gangplank", "Ryze", "Nocturne", "Karthus", "Soraka", "Ashe", "Jinx", "Draven", "Ezreal", "Senna", "Taliyah", "Quinn"],
 
-  "分带": ["Fiora", "Jax", "Tryndamere", "Yorick", "Nasus", "Camille", "Trundle", "Gwen", "Udyr", "Shen", "Kayle", "Illaoi", "Singed", "Heimerdinger", "MasterYi", "Quinn", "Garen", "Riven", "Irelia"]
+  "分带": ["Fiora", "Jax", "Tryndamere", "Yorick", "Nasus", "Camille", "Trundle", "Gwen", "Udyr", "Shen", "Kayle", "Illaoi", "Singed", "Heimerdinger", "MasterYi", "Quinn", "Garen", "Riven", "Irelia"],
+  "回血_说明": "回血、控制两组只影响按阵容推荐出装（要不要重伤、水银鞋 / 韧性），不影响推荐谁。Claude 2026-12-19 按技能初定，参考了 Terry 204 局里每分钟治疗量和控制时长，Terry 还没过。",
+  "回血": ["Soraka", "Yuumi", "Sona", "Nami", "Vladimir", "Briar", "Warwick", "Aatrox", "DrMundo", "Sylas", "Swain", "Fiddlesticks", "Olaf", "Trundle", "Samira", "Illaoi", "Nidalee", "Milio", "Fiora"],
+  "回血_半": ["Zac", "Viego", "Belveth", "Kayn", "Lillia", "Gwen", "Nasus", "Volibear", "TahmKench", "Hecarim", "Renekton", "Maokai", "Darius", "Senna", "Taric", "MasterYi", "Tryndamere", "Udyr", "Seraphine", "Irelia", "Kindred", "XinZhao", "Gragas", "Shyvana"],
+  "控制": ["Leona", "Nautilus", "Alistar", "Amumu", "Maokai", "Sejuani", "Rell", "Morgana", "Lissandra", "Ornn", "Sion", "Malzahar", "Thresh", "Blitzcrank", "Braum", "Galio", "Skarner", "Zac", "Chogath", "Neeko", "Rakan", "Rammus"],
+  "控制_半": ["Ashe", "Varus", "Malphite", "Annie", "Lux", "Swain", "Syndra", "Vi", "JarvanIV", "Pantheon", "Gragas", "Fiddlesticks", "TwistedFate", "Veigar", "Elise", "Bard", "Zyra", "Anivia", "Lillia", "Taric", "Nami", "Kennen", "Poppy", "Gnar", "KSante", "Janna", "Seraphine", "Vex", "Renata", "Nunu", "Warwick", "Udyr", "Sett", "Nocturne", "Zoe", "Lulu", "Singed", "Shen", "Urgot", "Mel", "TahmKench", "Pyke", "Jax", "Riven"]
 }
