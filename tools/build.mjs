@@ -293,6 +293,51 @@ for (const [b, mes] of Object.entries(aiMore)) for (const [a, n] of Object.entri
 await mkdir(join(WEB, 'data'), { recursive: true });
 await mkdir(join(WEB, 'icons'), { recursive: true });
 
+// ---------- 胜率比较（lolalytics，tools/fetch-lola.mjs） ----------
+// U.GG 每格只有最常见的一种。这里对每个英雄（不分对手）比：网页上显示的那种 vs 胜率最高的那种，
+// 两边都够 ALT_MIN 局、差至少 ALT_GAP 个百分点才给。只比召唤师、基石、出门、第 1/2 件、加点主次；
+// 鞋不比：铁板靴 / 水银是对面物理 / 控制多、对线难打才出的，胜率低是因为局面，不是鞋（2026-12-29 查，几乎每个英雄都是轻灵 / 明朗「更高」）；
+// 第 3 件以后不比：做得出第 3 件的局本来就打得久、没崩，胜率反映的是局势，不是装备。
+// 第 1/2 件也只跟平均做出时间差不到 ALT_MIN_T 分钟的比（升级过的鞋、晚出的装备都是在打得久的局里，胜率虚高）
+// 输出 lolaOut[英雄] = { sp: [[召唤师, 胜率, 局数]…] 给「我带传送」用, alt: [{ f: 项, cur: [名, 胜率, 局数], best: [...] }] }
+const ALT_MIN = 10000, ALT_GAP = 1.5, ALT_MIN_T = 2;
+const lolaOut = {};
+let lolaSrc = null;
+try { lolaSrc = await readJson('data/raw/lolalytics.json'); } catch { console.warn('没有 data/raw/lolalytics.json（node tools/fetch-lola.mjs），这次不带胜率比较'); }
+if (lolaSrc && buildSrc) {
+  const { items, runes, spells, runeSlot = {}, itemFx = {} } = buildSrc.names;
+  const isBoots = (i) => (itemFx[i] || '').split(' ').includes('boots');
+  const nmItems = (ids) => String(ids).split('_').map((i) => items[i] || i).join(' + ');
+  const nmSpells = (ids) => String(ids).split('_').map((i) => spells[i] || i).join(' + ');
+  const PRI_NM = (p) => `主${p[0]} 副${p[1]}`;
+  let nAlt = 0;
+  for (const [key, L] of Object.entries(lolaSrc.champs)) {
+    const id = idByKey[key], raw = buildSrc.builds[key]; if (!id || !raw) continue;
+    const coreIds = raw.core?.ids || [], big = coreIds.filter((i) => !isBoots(i));
+    const keystones = (L.perks || []).filter(([p]) => runeSlot[p]?.[1] === 0).sort((a, b) => b[2] - a[2]);
+    // 每项：lolalytics 的选项、网页上显示的那种（找不到就用 lolalytics 最常见的）、名字
+    const F = [
+      ['召唤师', L.spells, raw.spells && [...raw.spells.ids].sort((a, b) => a - b).join('_'), nmSpells],
+      ['基石', keystones, raw.runes?.perks[0], (p) => runes[p] || p],
+      ['出门', L.start, raw.start && [...raw.start.ids].sort((a, b) => a - b).join('_'), nmItems],
+      ['第 1 件', L.item1, big[0], nmItems],
+      ['第 2 件', L.item2, big[1], nmItems],
+      ['加点', L.skill, raw.skills?.priority, PRI_NM],
+    ];
+    const norm = (f, v) => (f === '召唤师' || f === '出门' ? String(v).split('_').map(Number).sort((a, b) => a - b).join('_') : String(v));
+    const alt = [];
+    for (const [f, opts = [], shown, nm] of F) {
+      const ok = opts.filter((o) => o[2] >= ALT_MIN && o[0] !== '1001' && o[0] !== '9999'); // 1001 普通鞋子、9999 不出鞋
+      const cur = ok.find((o) => shown != null && norm(f, o[0]) === norm(f, shown)) || ok[0];
+      const best = ok.filter((o) => !cur || cur[3] == null || o[3] == null || Math.abs(o[3] - cur[3]) <= ALT_MIN_T).sort((a, b) => b[1] - a[1])[0];
+      if (cur && best && best !== cur && best[1] - cur[1] >= ALT_GAP) alt.push({ f, cur: [nm(cur[0]), cur[1], cur[2]], best: [nm(best[0]), best[1], best[2]] });
+    }
+    nAlt += alt.length;
+    lolaOut[id] = { n: L.n, sp: (L.spells || []).slice(0, 6).map(([ids, wr, n]) => [nmSpells(ids), wr, n]), alt };
+  }
+  console.log(`胜率比较：${Object.keys(lolaOut).length} 个英雄，${nAlt} 处有胜率明显更高的选择`);
+}
+
 const champOut = champions.map((c) => ({
   id: c.id, name: nick[c.id] || c.title, title: c.title, epithet: c.name,
   keywords: [c.keywords, ...(aliases[c.id] || [])].join(','), ...traitsOf(c.id),
@@ -312,6 +357,7 @@ await writeFile(join(WEB, 'data', 'global.json'), JSON.stringify({
 }));
 await writeFile(join(WEB, 'data', 'builds.json'), JSON.stringify({
   source: buildSrc ? 'U.GG 上单黄金+' : '', fetched: buildSrc?.fetched || '', b: buildsOut, m: mBuildsOut, c: compOut, fx: fxOut,
+  l: lolaOut, lsrc: lolaSrc ? `lolalytics ${lolaSrc.tier} ${lolaSrc.period}（${lolaSrc.fetched} 拉取）` : '',
 }));
 await writeFile(join(WEB, 'data', 'notes.json'), JSON.stringify({
   general: myNotes['通用'], pair: myNotes['对位'], ai: aiNotes,

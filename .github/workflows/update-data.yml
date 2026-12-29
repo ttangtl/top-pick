@@ -55,6 +55,11 @@ jobs:
         env:
           NOTES_VERSIONS: ${{ inputs.notes_versions }}
         run: node tools/fetch-notes.mjs @("$env:NOTES_VERSIONS" -split '\s+' | Where-Object { $_ -match '^\d+\.\d+$' })
+      # lolalytics 胜率比较（约 3 分钟）：拉不到也不算失败，网页沿用上一次的，见 tools/fetch-lola.mjs 开头
+      - name: 拉胜率比较
+        if: steps.check.outputs.skip != 'true'
+        continue-on-error: true
+        run: node tools/fetch-lola.mjs
       - name: 生成网页数据
         if: steps.check.outputs.skip != 'true'
         run: node tools/build.mjs

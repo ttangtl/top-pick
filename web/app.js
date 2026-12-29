@@ -62,6 +62,7 @@ const state = {
   pick: null,                   // 我已经选了的英雄 { id, t }：点开对面时置顶展开这个对位（见 pickHtml）
   sheet: null,                  // 弹层里现在是什么：'enemy' / 'blind' / 'comp'
   openEnemy: null,              // 详情里正在看的对面英雄
+  tp: (() => { try { return localStorage.getItem('tp') === '1'; } catch { return false; } })(), // 「我带传送」开关，记在手机上
 };
 
 const icon = (id) => `icons/${id}.jpg`;
@@ -320,15 +321,38 @@ function buildHtml(id, enemy) {
     ? `打${nameOf(enemy)}的出装 · U.GG 全球${state.builds.source.replace('U.GG 上单', '')} ${m.patch} · 这个对位核心三件 ${m.g.toLocaleString()} 局`
     : `出装 · ${gen.region === 'global' ? '全球' : '美服'}${state.builds.source.replace('U.GG ', '')} ${gen.patch}，不分对手` +
       (gen.core?.games ? ` · 核心三件 ${gen.core.games.toLocaleString()} 局${gen.core.share != null ? `（占 ${gen.core.share}%）` : ''}` : '');
-  return `<div class="build"><div class="src">${src}</div>` +
+  return `<div class="build" data-bid="${id}" data-be="${enemy || ''}"><div class="src">${src}</div>` +
     line('符文', runeTxt(b.runes), 'runes', usual.runes?.perks[0]) +
     line('碎片', b.shards?.join(' / ')) +
     line('技能', b.skills && `${PRI(b.skills.priority)}　前三级 ${b.skills.first.join(' ')}`) +
-    line('召唤师', b.spells?.join(' + '), 'spells', usual.spells?.join(' + ')) +
+    (state.tp ? tpLine(id, enemy, b, m) : line('召唤师', b.spells?.join(' + '), 'spells', usual.spells?.join(' + ')).replace('</p>', `${TP_BTN()}</p>`)) +
     line('出门', b.start?.join(' + '), 'start', usual.start?.join(' + ')) +
     line('核心', b.core?.items.join(' → '), 'core', usual.core?.items.join(' → ')) +
     line(m ? '后面*' : '后面', later) + (m ? '<div class="src">* 第 4～6 件没有分对手的数据，是通用的</div>' : '') +
-    compBuildHtml(id, enemy, b) + '</div>';
+    altHtml(id, b) + compBuildHtml(id, enemy, b) + '</div>';
+}
+
+// ---------- 胜率比较 / 我带传送（lolalytics 黄金+ 近 30 天，不分对手；builds.json 的 l，build.mjs 算） ----------
+const wan = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万局` : `${n.toLocaleString()} 局`);
+const TP_BTN = () => `<button class="tpb${state.tp ? ' on' : ''}" data-tp>${state.tp ? '✓ ' : ''}我带传送</button>`;
+// 开了「我带传送」：召唤师写这个英雄最常见的带传送的那一对（蒙多是疾步 + 传送），下面小字给胜率，让人自己权衡
+function tpLine(id, enemy, b, m) {
+  const sp = state.builds?.l?.[id]?.sp || [];
+  const tp = sp.find(([n]) => n.includes('传送')), top = sp[0];
+  const notes = [];
+  if (tp) notes.push(`带 ${tp[0]}：胜率 ${tp[1].toFixed(1)}%（${wan(tp[2])}）`);
+  if (top && top !== tp) notes.push(`多数人带 ${top[0]}：${top[1].toFixed(1)}%（${wan(top[2])}）`);
+  if (m && b.spells) notes.push(b.spells.includes('传送') ? `打${nameOf(enemy)}多数人也带传送` : `打${nameOf(enemy)}多数人带 ${b.spells.join(' + ')}`);
+  return `<p><b>召唤师</b>${esc(tp?.[0] || '闪现 + 传送')}${TP_BTN()}${notes.map((x) => `<small class="tpn">${esc(x)}</small>`).join('')}</p>`;
+}
+// 胜率明显更高的选择：两边都够 1 万局、差 1.5 个百分点以上才列。第 3 件以后不比（胜率反映局势，不是装备）
+// 上面这套（对位出装）已经是这么出的，就不列
+function altHtml(id, b) {
+  const shown = [...(b.core?.items || []), ...(b.start || []), b.spells?.join(' + '), b.runes?.perks[0], PRI(b.skills?.priority)];
+  const alt = (state.builds?.l?.[id]?.alt || []).filter(({ best }) => !shown.includes(best[0]));
+  if (!alt.length) return '';
+  const rows = alt.map(({ f, cur, best }) => `<p><b>${f}</b>${esc(best[0])} ${best[1].toFixed(1)}%<i>${wan(best[2])}</i><small>常见的 ${esc(cur[0])} ${cur[1].toFixed(1)}%（${wan(cur[2])}）</small></p>`).join('');
+  return `<div class="cb alt"><div class="cbh">胜率更高的选择（不分对手）</div>${rows}<div class="src">${esc(state.builds.lsrc || '')}。选这一项的人、选它的对局本来就不一样，胜率高不全是因为它更好，所以只列差 1.5% 以上、局数够多的。</div></div>`;
 }
 
 // ---------- 按对面阵容调整出装 ----------
@@ -702,6 +726,12 @@ async function main() {
       state.slot = { side, i };
       renderCompSheet();
       $('#cq')?.focus();
+      return;
+    }
+    if (e.target.closest('[data-tp]')) {
+      state.tp = !state.tp;
+      try { localStorage.setItem('tp', state.tp ? '1' : '0'); } catch {}
+      document.querySelectorAll('.build[data-bid]').forEach((el) => { el.outerHTML = buildHtml(el.dataset.bid, el.dataset.be || null); });
       return;
     }
     const sp = e.target.closest('.setpick, #pres button');

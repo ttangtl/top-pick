@@ -201,3 +201,11 @@ details.pin { border: 1px solid var(--accent); border-radius: 8px; padding: 0 8p
 .build p.chg b { color: var(--accent); }
 .build .tag { white-space: nowrap; font-size: 11px; margin-left: 6px; padding: 0 5px; border-radius: 4px; background: var(--accent); color: #000; }
 .build .chg small { display: block; font-size: 11px; color: var(--dim); margin-left: 3.5em; }
+
+/* 我带传送开关、胜率比较 */
+.tpb { margin-left: 8px; padding: 0 7px; font-size: 11px; line-height: 18px; border: 1px solid var(--line); border-radius: 9px; background: none; color: var(--dim); }
+.tpb.on { border-color: var(--accent); color: var(--accent); }
+.build small.tpn { display: block; font-size: 11px; color: var(--dim); margin-left: 3.5em; }
+.cb.alt { border-color: var(--line); }
+.cb.alt .cbh { color: var(--dim); }
+.cb.alt .src { margin-top: 4px; }
