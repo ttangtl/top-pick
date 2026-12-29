@@ -1,6 +1,7 @@
 # 每天自动更新数据：拉数据 → build → 有变化就提交到 main → 触发发布。
 # 用 Windows 跑，出新英雄要压缩头像时也能用 Windows 自带的编码器，不用人管。
 # 数据不全时 fetch-data.mjs 会报错退出、不写文件，网站保持上一次的数据（GitHub 会发邮件说这次失败了）。
+# 只是腾讯连不上时不算失败：国服沿用上一次的数据，其余照常更新，提交说明里会写「国服沿用 某天」；国服旧过 7 天才算失败。
 # 想马上更新：GitHub 仓库 Actions 页面选 Update data → Run workflow。
 # 一天两次定时（10:00 为主、22:00 备用），备用那次发现今天已经拉过就什么都不做。
 name: Update data
@@ -67,6 +68,9 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898273+github-actions[bot]@users.noreply.github.com'
           $patches = (Get-Content data/raw/ugg.json -Raw | ConvertFrom-Json).patches -join ' + '
-          git commit -m "自动更新数据（$($patches -replace '_', '.')，$(Get-Date -Format yyyy-MM-dd)）"
+          $today = Get-Date -Format yyyy-MM-dd
+          $cn = (Get-Content data/raw/cn101.json -Raw | ConvertFrom-Json).fetched
+          $cnNote = if ($cn -ne $today) { "，国服沿用 $cn" } else { '' }
+          git commit -m "自动更新数据（$($patches -replace '_', '.')，$today$cnNote）"
           git push
           gh workflow run deploy.yml --ref main

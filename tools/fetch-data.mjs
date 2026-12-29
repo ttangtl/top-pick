@@ -5,13 +5,17 @@
 //   - U.GG 对位出装文件：全球黄金+，打某个对手时的出装（对局多的约 2500 对）
 //   - 腾讯 101：国服黄金+(itier=24) 上单榜 + 每个英雄最好/最差各 5 个对位（连同腾讯 AI 写的对位打法）
 //   - Data Dragon：英雄列表和头像版本；腾讯英雄列表：中文名和搜索关键词
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RAW = join(ROOT, 'data', 'raw');
 const UA = { 'User-Agent': 'Mozilla/5.0' };
+// 腾讯的服务器从 GitHub（美国）偶尔连不上（2026-12-27 超时过一次）。连不上时沿用上一次存的腾讯数据，其余照常更新；
+// 国服数据旧过 CN_MAX_AGE_DAYS 天才算失败（那多半是接口改了，要人看）
+const CN_MAX_AGE_DAYS = 7;
+const readOld = (name) => readFile(join(RAW, name), 'utf8').then(JSON.parse).catch(() => null);
 
 async function getText(url) {
   for (let i = 0; i < 3; i++) {
@@ -40,8 +44,15 @@ async function pool(items, n, fn) {
 // ---------- 英雄列表 ----------
 const ddVersion = (await getJson('https://ddragon.leagueoflegends.com/api/versions.json'))[0];
 const dd = await getJson(`https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/zh_CN/champion.json`);
-const heroList = JSON.parse(await getText('https://game.gtimg.cn/images/lol/act/img/js/heroList/hero_list.js')).hero;
-const tencentById = Object.fromEntries(heroList.map((h) => [h.heroId, h]));
+// 腾讯英雄列表只用来给搜索加关键词；拿不到就用上一次存的关键词
+let tencentById;
+try {
+  const heroList = JSON.parse(await getText('https://game.gtimg.cn/images/lol/act/img/js/heroList/hero_list.js')).hero;
+  tencentById = Object.fromEntries(heroList.map((h) => [h.heroId, h]));
+} catch (e) {
+  console.warn(`腾讯英雄列表没拿到（${e.cause?.code || e.message}），搜索关键词沿用上一次的`);
+  tencentById = Object.fromEntries(((await readOld('champions.json'))?.champions || []).map((c) => [String(c.key), { keywords: c.keywords }]));
+}
 // 官方写的「对抗这个英雄的技巧」只在 championFull.json 里（147 / 173 个英雄有，新英雄没有）。拿不到就不带，不影响别的
 const ddFull = await getJson(`https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/zh_CN/championFull.json`).catch(() => null);
 const champions = Object.values(dd.data).map((c) => {
@@ -233,34 +244,47 @@ const topList = async (v) => {
     return { key: Number(f[1]), tier: f[2], wr: Number(f[4]), pick: Number(f[5]), ban: Number(f[6]) };
   });
 };
-// 新版本刚出那几天 101 还没数据（或者很少），先用上一个版本
-const [major, minor] = ddVersion.split('.').map(Number);
-let cnVersion = `${major}.${minor}`;
-let cnTop = await topList(cnVersion);
-if (cnTop.length < 30 && minor > 1) {
-  const prev = `${major}.${minor - 1}`;
-  const prevTop = await topList(prev);
-  if (prevTop.length > cnTop.length) { console.log(`101 ${cnVersion} 只有 ${cnTop.length} 个上单，改用 ${prev}`); cnVersion = prev; cnTop = prevTop; }
-}
-console.log(`101 ${cnVersion}: ${cnTop.length} champions on CN top list`);
-
-const cnMatchups = {}; // cnMatchups[champKey] = { bad: [[oppKey, wr, games]], good: [...] }
-// 101 同一个接口还带腾讯 AI 写的对位打法（这个英雄打这个对手怎么玩），存下来给对位笔记用
-// cnNotes[champKey][oppKey] = { wr, games, summary, counter_items, key_runes, summoner_spells, laning, skill_responses, teamfight_plan }
-const NOTE_FIELDS = ['summary', 'counter_items', 'key_runes', 'summoner_spells', 'laning', 'skill_responses', 'teamfight_plan'];
-const cnNotes = {};
-await pool(champions, 6, async (c) => {
-  const j = firstField(await getJson(`${ODP}/lol_101strategy_ai_opponent?itier=24&version_id=${cnVersion}&lane=TOP&championid=${c.key}`));
-  if (!j?.data_details) return;
-  const dd2 = JSON.parse(j.data_details);
-  const pick = (arr) => (arr || []).map((x) => [Number(x.op_championid), Number(x.winrate), Number(x.total_games)]);
-  cnMatchups[c.key] = { bad: pick(dd2.bad), good: pick(dd2.good) };
-  for (const x of [...(dd2.bad || []), ...(dd2.good || [])]) {
-    const text = Object.fromEntries(NOTE_FIELDS.filter((k) => x[k]).map((k) => [k, x[k]]));
-    if (Object.keys(text).length) (cnNotes[c.key] ||= {})[Number(x.op_championid)] = { wr: Number(x.winrate), games: Number(x.total_games), ...text };
+let cnVersion, cnTop, cnMatchups, cnNotes;
+let cnOld = null; // 腾讯连不上时沿用的上一次 cn101.json
+try {
+  // 新版本刚出那几天 101 还没数据（或者很少），先用上一个版本
+  const [major, minor] = ddVersion.split('.').map(Number);
+  cnVersion = `${major}.${minor}`;
+  cnTop = await topList(cnVersion);
+  if (cnTop.length < 30 && minor > 1) {
+    const prev = `${major}.${minor - 1}`;
+    const prevTop = await topList(prev);
+    if (prevTop.length > cnTop.length) { console.log(`101 ${cnVersion} 只有 ${cnTop.length} 个上单，改用 ${prev}`); cnVersion = prev; cnTop = prevTop; }
   }
-});
-console.log(`101 matchups for ${Object.keys(cnMatchups).length} champions, AI notes for ${Object.keys(cnNotes).length}`);
+  if (cnTop.length < 30) throw new Error(`101 上单榜只有 ${cnTop.length} 个英雄`);
+  console.log(`101 ${cnVersion}: ${cnTop.length} champions on CN top list`);
+
+  cnMatchups = {}; // cnMatchups[champKey] = { bad: [[oppKey, wr, games]], good: [...] }
+  // 101 同一个接口还带腾讯 AI 写的对位打法（这个英雄打这个对手怎么玩），存下来给对位笔记用
+  // cnNotes[champKey][oppKey] = { wr, games, summary, counter_items, key_runes, summoner_spells, laning, skill_responses, teamfight_plan }
+  const NOTE_FIELDS = ['summary', 'counter_items', 'key_runes', 'summoner_spells', 'laning', 'skill_responses', 'teamfight_plan'];
+  cnNotes = {};
+  await pool(champions, 6, async (c) => {
+    const j = firstField(await getJson(`${ODP}/lol_101strategy_ai_opponent?itier=24&version_id=${cnVersion}&lane=TOP&championid=${c.key}`));
+    if (!j?.data_details) return;
+    const dd2 = JSON.parse(j.data_details);
+    const pick = (arr) => (arr || []).map((x) => [Number(x.op_championid), Number(x.winrate), Number(x.total_games)]);
+    cnMatchups[c.key] = { bad: pick(dd2.bad), good: pick(dd2.good) };
+    for (const x of [...(dd2.bad || []), ...(dd2.good || [])]) {
+      const text = Object.fromEntries(NOTE_FIELDS.filter((k) => x[k]).map((k) => [k, x[k]]));
+      if (Object.keys(text).length) (cnNotes[c.key] ||= {})[Number(x.op_championid)] = { wr: Number(x.winrate), games: Number(x.total_games), ...text };
+    }
+  });
+  console.log(`101 matchups for ${Object.keys(cnMatchups).length} champions, AI notes for ${Object.keys(cnNotes).length}`);
+} catch (e) {
+  const cn101 = await readOld('cn101.json');
+  if (!cn101) throw e;
+  const age = (Date.now() - Date.parse(cn101.fetched)) / 86400000;
+  console.warn(`腾讯 101 没拉到（${e.cause?.code || e.message}），沿用 ${cn101.fetched} 的国服数据`);
+  if (age > CN_MAX_AGE_DAYS) { console.error(`国服数据已经 ${Math.floor(age)} 天没更新，超过 ${CN_MAX_AGE_DAYS} 天，算这次失败`); process.exit(1); }
+  cnOld = cn101;
+  ({ version: cnVersion, top: cnTop, matchups: cnMatchups } = cn101);
+}
 
 // 自动更新时没人看着：数据明显不全就报错退出，一个文件都不写（网站保持上一次的数据）
 const problems = [];
@@ -273,8 +297,10 @@ await mkdir(RAW, { recursive: true });
 const stamp = new Date().toISOString().slice(0, 10);
 await writeFile(join(RAW, 'champions.json'), JSON.stringify({ ddVersion, fetched: stamp, champions }));
 await writeFile(join(RAW, 'ugg.json'), JSON.stringify({ fetched: stamp, ...ugg }));
-await writeFile(join(RAW, 'cn101.json'), JSON.stringify({ fetched: stamp, version: cnVersion, itier: 24, top: cnTop, matchups: cnMatchups }));
-await writeFile(join(RAW, 'cn101_notes.json'), JSON.stringify({ fetched: stamp, version: cnVersion, itier: 24, notes: cnNotes }));
+if (!cnOld) { // 沿用旧数据时这两个文件不动，网页上国服的日期仍然是旧的
+  await writeFile(join(RAW, 'cn101.json'), JSON.stringify({ fetched: stamp, version: cnVersion, itier: 24, top: cnTop, matchups: cnMatchups }));
+  await writeFile(join(RAW, 'cn101_notes.json'), JSON.stringify({ fetched: stamp, version: cnVersion, itier: 24, notes: cnNotes }));
+}
 await writeFile(join(RAW, 'builds.json'), JSON.stringify({ fetched: stamp, patch: latest, builds, names }));
 await writeFile(join(RAW, 'matchup_builds.json'), JSON.stringify({ fetched: stamp, patch: latest, min: MATCHUP_MIN, b: mBuilds }));
 console.log('wrote data/raw/{champions,ugg,cn101,cn101_notes,builds,matchup_builds}.json');
