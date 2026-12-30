@@ -302,6 +302,36 @@ await mkdir(join(WEB, 'icons'), { recursive: true });
 // 输出 lolaOut[英雄] = { sp: [[召唤师, 胜率, 局数]…] 给「我带传送」用, alt: [{ f: 项, cur: [名, 胜率, 局数], best: [...] }] }
 const ALT_MIN = 10000, ALT_GAP = 1.5, ALT_MIN_T = 2;
 const lolaOut = {};
+// 带传送的人碰到的对手是不是更难打：每个对位有「最常见那对召唤师」的占比，其余的就是没带那对的。
+// 两拨人各自按碰到的对手算平均对位胜率（对位胜率用全体的），差值就是对手难易造成的那部分，从原始差距里扣掉。
+// 最常见的是引燃这类时，其余的人不全是带传送的，按带传送占的比例 q 放大（假设剩下那些人碰到的对手和平均差不多）；q 不到一半不算
+// 扣不掉的：选传送的人本身水平、熟练度、队友阵容不同
+const TP_ID = '12', TP_MIN = 5000;
+function tpAdjust(key, L) {
+  const has = (o) => o[0].split('_').includes(TP_ID);
+  const tp = (L.spells || []).find(has), other = (L.spells || []).find((o) => !has(o));
+  if (!tp || !other || tp[2] < TP_MIN || other[2] < TP_MIN) return null;
+  const cells = Object.entries(mSrcAll?.b?.[key] || {}).flatMap(([opp, m]) => {
+    const u = ugg.global[key]?.[opp];
+    return u ? (m.sh || []).map(([ids, g, G]) => ({ tp: ids.map(String).includes(TP_ID), g, r: G - g, p: 1 - u[0] / u[1] })) : [];
+  });
+  const share = (t) => L.spells.filter((o) => has(o) === t).reduce((s, o) => s + o[2], 0) / L.n;
+  // 分「主流带传送」和「主流不带」两组对位，各自算，再按局数合
+  let sum = 0, weight = 0;
+  for (const t of [true, false]) {
+    const c = cells.filter((x) => x.tp === t), g = c.reduce((s, x) => s + x.g, 0), r = c.reduce((s, x) => s + x.r, 0);
+    if (r < TP_MIN) continue;
+    const topShare = g / (g + r), q = Math.min(1, share(!t) / (1 - topShare));
+    if (q < 0.5) continue;
+    const mean = (k, n) => c.reduce((s, x) => s + x[k] * x.p, 0) / n;
+    sum += r * (t ? 1 : -1) * (mean('g', g) - mean('r', r)) / q; weight += r;
+  }
+  if (!weight) return null;
+  const r1 = (x) => Math.round(x * 10) / 10, shift = (100 * sum) / weight;
+  return { o: other, raw: r1(tp[1] - other[1]), adj: r1(tp[1] - other[1] - shift) };
+}
+let mSrcAll = null;
+try { mSrcAll = await readJson('data/raw/matchup_builds.json'); } catch {}
 let lolaSrc = null;
 try { lolaSrc = await readJson('data/raw/lolalytics.json'); } catch { console.warn('没有 data/raw/lolalytics.json（node tools/fetch-lola.mjs），这次不带胜率比较'); }
 if (lolaSrc && buildSrc) {
@@ -333,7 +363,8 @@ if (lolaSrc && buildSrc) {
       if (cur && best && best !== cur && best[1] - cur[1] >= ALT_GAP) alt.push({ f, cur: [nm(cur[0]), cur[1], cur[2]], best: [nm(best[0]), best[1], best[2]] });
     }
     nAlt += alt.length;
-    lolaOut[id] = { n: L.n, sp: (L.spells || []).slice(0, 6).map(([ids, wr, n]) => [nmSpells(ids), wr, n]), alt };
+    const t = tpAdjust(key, L);
+    lolaOut[id] = { n: L.n, tp: t ? { o: [nmSpells(t.o[0]), t.o[1], t.o[2]], raw: t.raw, adj: t.adj } : undefined, sp: (L.spells || []).slice(0, 6).map(([ids, wr, n]) => [nmSpells(ids), wr, n]), alt };
   }
   console.log(`胜率比较：${Object.keys(lolaOut).length} 个英雄，${nAlt} 处有胜率明显更高的选择`);
 }

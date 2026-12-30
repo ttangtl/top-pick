@@ -342,6 +342,13 @@ function tpLine(id, enemy, b, m) {
   const notes = [];
   if (tp) notes.push(`带 ${tp[0]}：胜率 ${tp[1].toFixed(1)}%（${wan(tp[2])}）`);
   if (top && top !== tp) notes.push(`多数人带 ${top[0]}：${top[1].toFixed(1)}%（${wan(top[2])}）`);
+  // 扣掉「带传送的人碰到的对手更难打」以后的差距（build.mjs 的 tpAdjust）
+  const t = state.builds?.l?.[id]?.tp;
+  if (t) {
+    if (t.o[0] !== top?.[0]) notes.push(`带 ${t.o[0]}：${t.o[1].toFixed(1)}%（${wan(t.o[2])}）`);
+    const say = (x) => (Math.abs(x) < 0.5 ? '差不多' : `${x < 0 ? '低' : '高'} ${Math.abs(x).toFixed(1)}%`);
+    notes.push(`扣掉对手难易：带传送比 ${t.o[0]} 约${say(t.adj)}（没扣前${say(t.raw)}）`);
+  }
   if (m && b.spells) notes.push(b.spells.includes('传送') ? `打${nameOf(enemy)}多数人也带传送` : `打${nameOf(enemy)}多数人带 ${b.spells.join(' + ')}`);
   return `<p><b>召唤师</b>${esc(tp?.[0] || '闪现 + 传送')}${TP_BTN()}${notes.map((x) => `<small class="tpn">${esc(x)}</small>`).join('')}</p>`;
 }

@@ -98,6 +98,7 @@ await pool(champions, 6, async (c) => {
 
 // ---------- U.GG 出装（上单，只用最新版本） ----------
 // overview 文件：[地区][段位][分路] = [[符文, 召唤师技能, 出门装, 核心三件, 加点, 第4/5/6件备选, [胜场, 场次], ...], 时间戳]
+//   注意：对位文件里最后那个 [胜场, 场次] 的胜场是对手的（2026-12-29 和 matchups 文件核对，453 / 453 对一致）
 //   符文 [场次, 胜场, 主系, 副系, [6 颗]]；召唤师技能/出门装/核心 [场次, 胜场, [ID...]]；加点 [场次, 胜场, [每级加哪个], "WEQ"]
 //   第4/5/6件 [[装备, 胜场, 场次], ...]
 // 黄金+ = 黄金(5)、铂金+(10) 两份里每一项取场次多的那份；美服核心三件不到 100 局的英雄整套用全球
@@ -172,7 +173,9 @@ const matchupFor = async (me, opp, patch) => {
   const ver = versions[patch]?.overview || '1.5.0';
   const j = await getJson(`https://stats2.u.gg/lol/1.5/overview/${patch}/ranked_solo_5x5/matchups/${me}_${opp}/${ver}.json`);
   const b = j && parseOverview(j, BUILD_REGIONS.global);
-  return b && { patch, ...slim(b) };
+  // sh：这个对位里最常见的那对召唤师带了多少局、总共多少局（每个段位一行）。build.mjs 用来算带传送的人是不是碰到的对手更难打
+  const sh = b && RANKS.map((rk) => j[BUILD_REGIONS.global]?.[rk]?.[TOP]?.[0]).filter((r) => r?.[1]?.[0] && r[6]?.[1]).map((r) => [r[1][2], r[1][0], r[6][1]]);
+  return b && { patch, ...slim(b), sh };
 };
 const mBuilds = {}; // mBuilds[我][对手] = { patch, games, runes, spells, start, core, skills, shards, later }
 let mFail = 0;
