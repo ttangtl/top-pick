@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      test_retry:
+        description: 测试用：故意让第 1 次发布失败，看会不会自动重试
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,12 +25,29 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.try1.outputs.page_url || steps.try2.outputs.page_url || steps.try3.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web
-      - id: deployment
+      # GitHub 偶尔找不到刚传上去的网页包（No artifacts named "github-pages"，2026-12 的 40 次里有 4 次），
+      # 先等几秒，还失败就隔一会儿再试，最多 3 次；3 次都失败才算失败
+      - run: sleep 10
+      - id: try1
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ inputs.test_retry && 'retry-test-missing' || 'github-pages' }}
+      - if: steps.try1.outcome == 'failure'
+        run: sleep 30
+      - id: try2
+        if: steps.try1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - if: steps.try2.outcome == 'failure'
+        run: sleep 60
+      - id: try3
+        if: steps.try2.outcome == 'failure'
         uses: actions/deploy-pages@v5
